@@ -443,7 +443,30 @@ h1 {
   flex-direction: column;
   gap: 12px;
   max-height: min(80vh, 760px);
+  /* Keep everything inside the rounded card: the cap above used to let tall
+     content (Coach recap + move list + footer) paint below the card's edge. */
+  overflow: hidden;
 }
+/* Header rows and the footer keep their size; only the Coach panel and the
+   move list give up height, and each scrolls inside itself. */
+.log > .status,
+.log > .sub,
+.log > .actions,
+.log > .replay,
+.log > .foot { flex-shrink: 0; }
+#coach-mount {
+  display: flex;
+  flex-direction: column;
+  flex: 0 1 auto;
+  min-height: 0;
+}
+#coach-mount > .coach {
+  flex: 0 1 auto;
+  min-height: 0;
+}
+/* When space is tight, the move list gives up height before the Coach panel
+   does, so the recap stays readable; the list keeps room for a few rows. */
+.log > .moves-wrap { flex: 1 100 auto; }
 .status {
   margin: 0;
   font-family: var(--serif);
@@ -690,7 +713,8 @@ h1 {
     gap: 16px;
   }
   .lore, .log, .table { width: min(100%, 680px); }
-  .log { max-height: none; }
+  /* Stacked layout: the card grows with its content and the page scrolls. */
+  .log { max-height: none; overflow: visible; }
   h1 { font-size: 3rem; }
 }
 
