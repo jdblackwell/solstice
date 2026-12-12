@@ -1,0 +1,32 @@
+{
+  "type": "object",
+  "properties": {
+    "headline": {
+      "type": "string",
+      "maxLength": 80
+    },
+    "explanation": {
+      "type": "string",
+      "maxLength": 700
+    },
+    "idea": {
+      "type": "string",
+      "maxLength": 200
+    },
+    "mentioned_moves": {
+      "type": "array",
+      "items": {
+        "type": "string",
+        "maxLength": 12
+      },
+      "maxItems": 8
+    }
+  },
+  "required": [
+    "headline",
+    "explanation",
+    "idea",
+    "mentioned_moves"
+  ],
+  "additionalProperties": false
+}

@@ -4,6 +4,7 @@ import {
 } from './chess.js';
 import { chooseMove, LEVELS, levelById } from './ai.js';
 import { pieceMarkup } from './pieces.js';
+import { createFollow } from './follow.js';
 import {
   parseJournal, remember, forget, resultTitle, resultNote,
 } from './journal.js';
@@ -430,6 +431,7 @@ function refresh(animate) {
   paintEdges();
   paintMoves(story.sans);
   paintStatus();
+  follow.update();
 }
 
 function movesBetween(from, to) {
@@ -599,6 +601,7 @@ function begin(human) {
   state.cursor = human === 'b' ? 52 : 12;
   disarmResign();
   if ($('new-dialog').open) $('new-dialog').close();
+  follow.reset();
   refresh(false);
   save();
   scheduleAi();
@@ -1247,5 +1250,24 @@ function init() {
   syncJournal();
   scheduleAi();
 }
+
+const follow = createFollow({
+  boardEl: board,
+  frameEl: document.querySelector('.frame'),
+  mountEl: $('coach-mount'),
+  toggleBtn: $('follow-toggle'),
+  screenOf,
+  movesAll: () => (review ? review.moves : state.moves),
+  viewPly: () => viewMoves().length,
+  human: () => (review ? review.human : state.human),
+  flipped: () => state.flipped,
+  levelId: () => (review ? review.level : state.level) || 'c',
+  season: visibleSeason,
+  isOver: () => !!(review ? review.ply >= review.moves.length : (state.over || (live && live.over))),
+  inReview: () => !!review,
+  busy: () => thinking || !!pending,
+  undo,
+  dragging: () => !!drag,
+});
 
 init();

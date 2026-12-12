@@ -1,0 +1,123 @@
+/* css/follow.css — "Following the match". Builds on the season variables in app.css (--accent, --sq-*, --last, --frame-*). */
+
+html[data-season="spring"] {
+  --k-brilliant: #8a5fd0; --k-great: #2f7f9e; --k-best: #3f8f5f; --k-excellent: #5da57a; --k-good: #7fae8e;
+  --k-inaccuracy: #d9a441; --k-miss: #c9772f; --k-mistake: #e07a3c; --k-blunder: #c2415a;
+  --eval-white: #fff7ee; --eval-black: #3c4a3d; --eval-edge: #e7a3b8; --arrow-best: #3f8f5f; --arrow-played: #c2415a;
+}
+html[data-season="summer"] {
+  --k-brilliant: #8b5cf6; --k-great: #1f8fbf; --k-best: #2f9e5e; --k-excellent: #4fb878; --k-good: #7fbf8f;
+  --k-inaccuracy: #f0b429; --k-miss: #e08a24; --k-mistake: #f08a24; --k-blunder: #d1453b;
+  --eval-white: #fff3c9; --eval-black: #123c26; --eval-edge: #f0b429; --arrow-best: #ffd25e; --arrow-played: #ff7a6b;
+}
+html[data-season="autumn"] {
+  --k-brilliant: #9a62c9; --k-great: #3f8ea3; --k-best: #6f9a3d; --k-excellent: #86aa55; --k-good: #a7b574;
+  --k-inaccuracy: #e2a63a; --k-miss: #c9732b; --k-mistake: #d9742b; --k-blunder: #b8352b;
+  --eval-white: #f8e6d2; --eval-black: #3a1d12; --eval-edge: #e39b3b; --arrow-best: #f2c066; --arrow-played: #e8664f;
+}
+html[data-season="winter"] {
+  --k-brilliant: #b49cff; --k-great: #6ab7ff; --k-best: #5fc3a3; --k-excellent: #7fd3b7; --k-good: #a9d6e5;
+  --k-inaccuracy: #f2cf73; --k-miss: #f2a86a; --k-mistake: #f29b5c; --k-blunder: #ff6b7a;
+  --eval-white: #eef6fb; --eval-black: #1c2c3a; --eval-edge: #9fd4ea; --arrow-best: #9fd4ea; --arrow-played: #ff8f9a;
+}
+
+/* ---- panel ---- */
+.coach {
+  display: flex; flex-direction: column; gap: 10px;
+  max-height: 46vh; overflow: auto;
+  padding: 12px 12px 10px;
+  border: 1px solid var(--line); border-radius: 16px;
+  background: rgba(255, 255, 255, 0.05);
+}
+.coach[hidden] { display: none; }
+.coach-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+.coach h2 { margin: 0; font: italic 1.05rem var(--serif); }
+.coach-mode { display: inline-flex; border: 1px solid var(--line); border-radius: 999px; overflow: hidden; }
+.coach-mode button { border: 0; background: none; padding: 0.25rem 0.7rem; cursor: pointer; font-size: 0.85rem; }
+.coach-mode button[aria-checked="true"] { background: var(--accent); color: var(--on-accent); font-weight: 600; }
+.coach-quiet { margin: 0; color: var(--muted); font: italic 0.95rem var(--serif); }
+.coach-chip { display: inline-flex; align-items: center; gap: 4px; }
+.coach-kicker { margin: 0 0 2px; font-size: 0.68rem; letter-spacing: 0.18em; text-transform: uppercase; color: var(--muted); }
+.coach-card { display: grid; grid-template-columns: auto 1fr; gap: 10px; align-items: start; }
+.coach-card h3 { margin: 0 0 4px; font: 600 1.05rem var(--serif); }
+.coach-text, .coach-idea, .coach-hinttext, .coach-ghostline { margin: 0 0 6px; font-size: 0.95rem; line-height: 1.45; }
+.coach-idea { color: var(--muted); font-style: italic; }
+.coach-src { margin: 4px 0 0; font-size: 0.72rem; color: var(--muted); }
+.coach-actions { display: flex; flex-wrap: wrap; gap: 6px 14px; }
+.coach-actions .link { margin-top: 4px; }
+.coach .san {
+  border: 1px solid var(--line); border-radius: 6px; background: rgba(255, 255, 255, 0.08);
+  padding: 0 0.35em; font: 600 0.92em ui-monospace, "Noto Sans Mono", monospace; cursor: pointer;
+}
+.coach .san:hover { border-color: var(--accent); color: var(--accent); }
+.coach-hintrow { display: flex; gap: 6px; flex-wrap: wrap; }
+.hint-step { border: 1px solid var(--line); background: rgba(255, 255, 255, 0.06); border-radius: 999px; padding: 0.25rem 0.7rem; font-size: 0.85rem; cursor: pointer; }
+.hint-step:disabled { opacity: 0.45; cursor: default; }
+.hint-step.done { opacity: 0.8; border-color: var(--accent); }
+.coach-line { display: flex; align-items: center; gap: 8px; width: 100%; text-align: left; border: 0; background: none; padding: 3px 4px; border-radius: 8px; cursor: pointer; }
+.coach-line:hover { background: rgba(255, 255, 255, 0.08); }
+.coach-line .ev { min-width: 3.2em; font-variant-numeric: tabular-nums; color: var(--muted); }
+.coach-line .mv { font-family: ui-monospace, "Noto Sans Mono", monospace; font-size: 0.9rem; }
+.coach-toggles { display: flex; gap: 14px; font-size: 0.85rem; color: var(--muted); }
+.coach-status { margin: 0; font-size: 0.72rem; color: var(--muted); }
+
+/* ---- badges: a season-shaped medal around a glyph ---- */
+.badge { overflow: visible; flex: none; }
+.badge use { color: var(--k-good); }
+.badge-glyph { font: 800 10.5px var(--sans); fill: #fff; stroke: rgba(0, 0, 0, 0.55); stroke-width: 1.8px; paint-order: stroke; }
+.badge.k-brilliant use { color: var(--k-brilliant); } .badge.k-great use { color: var(--k-great); }
+.badge.k-best use { color: var(--k-best); } .badge.k-excellent use { color: var(--k-excellent); }
+.badge.k-good use { color: var(--k-good); } .badge.k-inaccuracy use { color: var(--k-inaccuracy); }
+.badge.k-miss use { color: var(--k-miss); } .badge.k-mistake use { color: var(--k-mistake); }
+.badge.k-blunder use { color: var(--k-blunder); }
+.recap-count { display: inline-flex; align-items: center; gap: 3px; margin-right: 10px; font-size: 0.85rem; }
+.recap-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
+.recap-side strong { display: block; margin-bottom: 4px; font-size: 0.9rem; }
+
+/* ---- board overlay: arrows + badge ---- */
+.coach-overlay { position: absolute; inset: 0; width: 100%; height: 100%; z-index: 4; pointer-events: none; overflow: visible; }
+.coach-overlay .arrow { stroke-width: 0.16; stroke-linecap: round; opacity: 0.88; }
+.coach-overlay .arrow.best { stroke: var(--arrow-best); color: var(--arrow-best); }
+.coach-overlay .arrow.played { stroke: var(--arrow-played); color: var(--arrow-played); stroke-dasharray: 0.01 0.28; opacity: 0.8; }
+.coach-overlay .hint-ring { fill: none; stroke: var(--arrow-best); stroke-width: 0.09; }
+@media (prefers-reduced-motion: no-preference) {
+  .coach-overlay .arrow { animation: coach-draw 0.35s ease-out both; }
+  .coach-overlay .hint-ring { animation: coach-pulse 1.6s ease-in-out infinite; }
+}
+@keyframes coach-draw { from { opacity: 0; } to { opacity: 0.88; } }
+@keyframes coach-pulse { 50% { stroke-opacity: 0.35; } }
+
+/* ---- eval bar: a painted strip, not a scoreboard ---- */
+.frame.has-eval { grid-template-columns: 1.15rem var(--board) 14px; }
+.evalbar {
+  grid-column: 3; grid-row: 2; position: relative; margin-left: 6px; border-radius: 7px; overflow: hidden;
+  background: var(--eval-black); box-shadow: inset 0 0 0 1px var(--eval-edge);
+  display: flex; flex-direction: column-reverse;
+}
+.evalbar[hidden] { display: none; }
+.evalbar-white { background: var(--eval-white); height: 50%; }
+@media (prefers-reduced-motion: no-preference) { .evalbar-white { transition: height 0.8s cubic-bezier(0.2, 0.7, 0.2, 1); } }
+html[data-season="spring"] .evalbar-white { background: linear-gradient(180deg, #fff, var(--eval-white) 40%, #f6c1d0); }
+html[data-season="summer"] .evalbar-white { background: linear-gradient(180deg, #fff9dc, var(--eval-white) 50%, #f0b429); }
+html[data-season="autumn"] .evalbar-white { background: linear-gradient(180deg, #fff1de, var(--eval-white) 50%, #e8a84a); }
+html[data-season="winter"] .evalbar-white { background: linear-gradient(180deg, #fff, var(--eval-white) 50%, #cfe4f2); }
+.evalbar-num { position: absolute; left: 50%; bottom: 4px; transform: translateX(-50%) rotate(180deg); writing-mode: vertical-rl; font-size: 0.62rem; font-weight: 700; color: var(--eval-black); mix-blend-mode: normal; opacity: 0; transition: opacity 0.2s; }
+.evalbar:hover .evalbar-num, .evalbar:focus-visible .evalbar-num { opacity: 0.9; }
+
+/* ---- ghost preview board ---- */
+.mini { display: grid; grid-template-columns: repeat(8, 1fr); width: min(100%, 220px); aspect-ratio: 1; border-radius: 4px; overflow: hidden; box-shadow: 0 0 0 2px var(--frame-1); }
+.msq { position: relative; background: var(--sq-light); }
+.msq.dark { background: var(--sq-dark); }
+.msq.last::after { content: ""; position: absolute; inset: 0; background: var(--last); }
+.msq svg { display: block; width: 86%; height: 92%; margin: auto; }
+.coach-ghost { opacity: 0.96; }
+.coach-ghost .mini { filter: saturate(0.85); }
+
+/* ---- room to breathe while following ---- */
+body.following .stage { grid-template-columns: minmax(200px, 250px) auto minmax(290px, 360px); }
+body.following .moves-wrap { min-height: 5rem; }
+.coach-head { flex-wrap: wrap; }
+.coach h2 { white-space: nowrap; }
+.coach-chip.opp { margin: 6px 0 0; font-size: 0.88rem; color: var(--muted); }
+.frame.has-eval { grid-template-columns: 1.15rem var(--board) 16px; }
+.evalbar::after { content: ""; position: absolute; left: 0; right: 0; top: 50%; height: 1px; background: var(--eval-edge); opacity: 0.7; }
