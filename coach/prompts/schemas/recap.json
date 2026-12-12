@@ -1,0 +1,65 @@
+{
+  "type": "object",
+  "properties": {
+    "summary": {
+      "type": "string",
+      "maxLength": 500
+    },
+    "did_well": {
+      "type": "string",
+      "maxLength": 300
+    },
+    "practise": {
+      "type": "array",
+      "items": {
+        "type": "string",
+        "maxLength": 240
+      },
+      "maxItems": 2
+    },
+    "key_moment_notes": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "properties": {
+          "ply": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 400
+          },
+          "note": {
+            "type": "string",
+            "maxLength": 300
+          }
+        },
+        "required": [
+          "ply",
+          "note"
+        ],
+        "additionalProperties": false
+      },
+      "maxItems": 5
+    },
+    "next_step": {
+      "type": "string",
+      "maxLength": 240
+    },
+    "mentioned_moves": {
+      "type": "array",
+      "items": {
+        "type": "string",
+        "maxLength": 12
+      },
+      "maxItems": 12
+    }
+  },
+  "required": [
+    "summary",
+    "did_well",
+    "practise",
+    "key_moment_notes",
+    "next_step",
+    "mentioned_moves"
+  ],
+  "additionalProperties": false
+}
