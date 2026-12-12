@@ -23,6 +23,11 @@ Then open http://localhost:8734. Opening the files directly will not load the ga
 
 `server/coach_server.py` uses Python's standard library only and runs with no API key required (you can also serve the static files with `python3 -m http.server 8734`). If you want Grok-written explanations in Coach mode, set `XAI_API_KEY` in your environment before starting `coach_server.py`; without it, Coach mode falls back to built-in notes generated from Stockfish's analysis.
 
+## Install as an app
+
+Solstice can be installed like an app: in Safari or Chrome on the Mac, use **File → Add to Dock**; on iPhone/iPad use **Share → Add to Home Screen**, and on Android use **Install app** / **Add to Home screen** from the browser menu.
+After the first load, the game and the Stockfish coach keep working offline.
+
 ## Playing & Coach mode
 
 Play two people at one board, or start a game as White or Black and the computer answers. Against the computer, choose an experience from beginner (under 1200) through senior master (2400 and up). Castling, en passant, promotion, and the usual draws are all played. A finished game is kept in the journal, where you can open it and replay it move by move.
