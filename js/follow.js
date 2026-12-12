@@ -260,7 +260,10 @@ export function createFollow(host) {
   function paint() {
     const on = settings.mode !== 'off';
     toggleBtn.setAttribute('aria-pressed', on ? 'true' : 'false');
-    toggleBtn.textContent = on ? 'Following' : 'Follow';
+    // Update only the label so the <kbd>C</kbd> shortcut badge on the button survives toggling.
+    const toggleLabel = toggleBtn.querySelector('.coach-toggle-label');
+    if (toggleLabel) toggleLabel.textContent = on ? 'Coach on' : 'Coach';
+    else toggleBtn.textContent = on ? 'Following' : 'Follow';
     panel.hidden = !on;
     document.body.classList.toggle('following', on);
     for (const b of modeButtons) b.setAttribute('aria-checked', String(b.dataset.mode === settings.mode));

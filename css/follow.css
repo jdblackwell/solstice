@@ -121,3 +121,22 @@ body.following .moves-wrap { min-height: 5rem; }
 .coach-chip.opp { margin: 6px 0 0; font-size: 0.88rem; color: var(--muted); }
 .frame.has-eval { grid-template-columns: 1.15rem var(--board) 16px; }
 .evalbar::after { content: ""; position: absolute; left: 0; right: 0; top: 50%; height: 1px; background: var(--eval-edge); opacity: 0.7; }
+
+/* ---- Coach toggle: label + C keycap badge ---- */
+#follow-toggle { display: inline-flex; align-items: center; gap: 0.45em; }
+#follow-toggle[aria-pressed="true"] {
+  border-color: var(--accent);
+  color: var(--accent);
+  background: color-mix(in srgb, var(--accent) 14%, transparent);
+}
+#follow-toggle .keycap {
+  display: inline-flex; align-items: center; justify-content: center;
+  min-width: 1.35em; height: 1.35em; padding: 0 0.3em;
+  border: 1px solid color-mix(in srgb, currentColor 45%, transparent);
+  border-bottom-width: 2px; border-radius: 5px;
+  background: rgba(255, 255, 255, 0.08);
+  font: 600 0.72em ui-monospace, "Noto Sans Mono", monospace; line-height: 1;
+  opacity: 0.9;
+}
+/* Touch-first screens have no keyboard, so the keycap hint only adds clutter there. */
+@media (hover: none) and (pointer: coarse) { #follow-toggle .keycap { display: none; } }
