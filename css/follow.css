@@ -114,7 +114,8 @@ html[data-season="winter"] .evalbar-white { background: linear-gradient(180deg, 
 .coach-ghost .mini { filter: saturate(0.85); }
 
 /* ---- room to breathe while following ---- */
-body.following .stage { grid-template-columns: minmax(200px, 250px) auto minmax(290px, 360px); }
+/* Coach mode keeps the normal column widths, so the left title card never narrows and
+   "Solstice" stays inside it. (This rule used to narrow the left column to 200–250px.) */
 body.following .moves-wrap { min-height: 5rem; }
 .coach-head { flex-wrap: wrap; }
 .coach h2 { white-space: nowrap; }
