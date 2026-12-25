@@ -44,7 +44,7 @@ Press **C** (or click **Coach**) to toggle Coach mode ("Following the match"), w
 | U or Ctrl+Z | Undo |
 | F | Flip the board |
 | M | Sound (master mute for move sounds and ambient) |
-| — | Ambient on/off and volume (soft focus bed; beside Sound) |
+| — | Sound button opens a shelf with move sounds, ambient on/off, volume, Isochronic/Binaural, and Calm/Alert |
 | J | Journal |
 | Left and Right | Step through a reviewed game |
 | 1–4 | Spring, summer, autumn, winter |

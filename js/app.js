@@ -724,6 +724,40 @@ function syncAmbient() {
   }
 }
 
+const AUDIO_SHELF_KEY = 'solstice-audio-shelf';
+let audioShelfOpen = false;
+
+function refreshSoundToggle() {
+  const toggle = $('sound-toggle');
+  toggle.dataset.muted = state.sound ? 'false' : 'true';
+  toggle.setAttribute('aria-label', state.sound ? 'Sound settings' : 'Sound settings, muted');
+  toggle.title = state.sound ? 'Sound settings' : 'Sound settings (muted)';
+}
+
+function setAudioShelf(open, persist = true) {
+  audioShelfOpen = !!open;
+  $('audio-shelf').dataset.open = audioShelfOpen ? 'true' : 'false';
+  $('sound-toggle').setAttribute('aria-expanded', audioShelfOpen ? 'true' : 'false');
+  $('audio-shelf-panel').inert = !audioShelfOpen;
+  if (persist) {
+    try {
+      localStorage.setItem(AUDIO_SHELF_KEY, audioShelfOpen ? 'open' : 'closed');
+    } catch {
+      /* storage unavailable */
+    }
+  }
+}
+
+function loadAudioShelf() {
+  let open = false;
+  try {
+    open = localStorage.getItem(AUDIO_SHELF_KEY) === 'open';
+  } catch {
+    open = false;
+  }
+  setAudioShelf(open, false);
+}
+
 function refreshAmbientUi() {
   const on = state.ambient;
   const active = state.sound && on;
@@ -734,7 +768,8 @@ function refreshAmbientUi() {
   slider.value = String(Math.round(state.ambientVolume * 100));
   slider.disabled = !active;
   slider.setAttribute('aria-valuenow', slider.value);
-  $('ambient-opts').hidden = !state.sound;
+  $('ambient-volume-value').textContent = slider.value;
+  refreshSoundToggle();
   for (const button of document.querySelectorAll('[data-ambient-mode]')) {
     const selected = button.dataset.ambientMode === state.ambientMode;
     button.setAttribute('aria-checked', selected ? 'true' : 'false');
@@ -934,6 +969,9 @@ function bind() {
     refresh(false);
     save();
   });
+  $('sound-toggle').addEventListener('click', () => {
+    setAudioShelf(!audioShelfOpen);
+  });
   $('sound').addEventListener('click', () => {
     state.sound = !state.sound;
     $('sound').textContent = state.sound ? 'Sound on' : 'Sound off';
@@ -959,7 +997,7 @@ function bind() {
   $('ambient-volume').addEventListener('change', () => {
     save();
   });
-  $('ambient-opts').addEventListener('click', (event) => {
+  $('audio-shelf-panel').addEventListener('click', (event) => {
     const modeBtn = event.target.closest('[data-ambient-mode]');
     if (modeBtn && state.sound && state.ambient) {
       state.ambientMode = modeBtn.dataset.ambientMode === 'binaural' ? 'binaural' : 'isochronic';
@@ -1366,6 +1404,7 @@ function init() {
   applyAmbientPrefs();
   ambient.setEnabled(ambientWanted());
   refreshAmbientUi();
+  loadAudioShelf();
   bind();
   applySeason(false);
   resizeCanvas();
