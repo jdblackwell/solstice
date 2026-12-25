@@ -493,6 +493,70 @@ h1 {
   font-weight: 600;
 }
 .actions .primary:hover { filter: brightness(1.06); }
+.actions .ambient-vol {
+  display: inline-flex;
+  align-items: center;
+  margin: 0;
+  padding: 0 0.35rem;
+  border: 1px solid var(--line);
+  background: rgba(255, 255, 255, 0.06);
+  border-radius: 999px;
+  min-height: 2.35rem;
+}
+.actions .ambient-vol:has(input:disabled) { opacity: 0.4; }
+.actions .ambient-vol input[type="range"] {
+  width: 5.5rem;
+  accent-color: var(--accent);
+  cursor: pointer;
+}
+.actions .ambient-vol input[type="range"]:disabled { cursor: default; }
+.ambient-opts {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-top: 8px;
+}
+.ambient-opts[hidden] { display: none; }
+.ambient-opts .segment {
+  display: inline-flex;
+  border: 1px solid var(--line);
+  background: rgba(255, 255, 255, 0.04);
+  border-radius: 999px;
+  padding: 2px;
+  gap: 2px;
+}
+.ambient-opts .segment button {
+  border: 0;
+  background: transparent;
+  border-radius: 999px;
+  padding: 0.4rem 0.75rem;
+  cursor: pointer;
+  color: var(--muted);
+  font-size: 0.9rem;
+}
+.ambient-opts .segment button:hover:not(:disabled) {
+  color: var(--ink);
+  background: rgba(255, 255, 255, 0.08);
+}
+.ambient-opts .segment button[aria-checked="true"] {
+  color: var(--ink);
+  background: rgba(255, 255, 255, 0.14);
+}
+.ambient-opts .segment button:disabled {
+  opacity: 0.45;
+  cursor: default;
+}
+.visually-hidden {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  padding: 0;
+  margin: -1px;
+  overflow: hidden;
+  clip: rect(0, 0, 0, 0);
+  white-space: nowrap;
+  border: 0;
+}
 #resign[data-armed="1"] {
   background: #a8483c;
   color: white;
