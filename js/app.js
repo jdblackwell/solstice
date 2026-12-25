@@ -3,6 +3,7 @@ import {
   outcome, positionKey, squareName,
 } from './chess.js';
 import { chooseMove, LEVELS, levelById } from './ai.js';
+import { readHintsSetting, writeHintsSetting, illegalHintsEnabled } from './hints.js';
 import { pieceMarkup } from './pieces.js';
 import { createFollow } from './follow.js';
 import {
@@ -76,6 +77,7 @@ let bits = [];
 let audioCtx = null;
 let userGestured = false;
 let online = null;
+let hintsSetting = readHintsSetting(localStorage);
 let mpNoticeTimer = 0;
 let clockTimer = 0;
 let friendChoice = { color: 'random', clock: '5+3' };
@@ -569,8 +571,28 @@ function gameFinished() {
   return !!(state.over || live.over);
 }
 
+// Hints are on in beginner games against the computer, or when the player turns the setting on.
+function hintsOn() {
+  return illegalHintsEnabled(hintsSetting, { online: !!online, human: state.human, level: state.level });
+}
+
+function paintHintsSetting() {
+  for (const box of document.querySelectorAll('[data-hints-setting]')) box.checked = hintsSetting;
+}
+
+function setHintsSetting(on) {
+  hintsSetting = !!on;
+  writeHintsSetting(localStorage, hintsSetting);
+  paintHintsSetting();
+  if (!hintsOn()) showMoveNote('');
+}
+
 // Feedback when a piece of the side to move is picked but cannot legally move.
 function cueIfStuck(sq) {
+  if (!hintsOn()) {
+    showMoveNote('');
+    return;
+  }
   const reason = immobileReason(live.pos, sq);
   if (!reason) {
     showMoveNote('');
@@ -587,6 +609,7 @@ function cueIfStuck(sq) {
 // A click or drop that did not make a move. Explain why instead of ignoring it.
 function explainNonMove(sq, from) {
   if (review || !live || sq == null) return;
+  if (!hintsOn()) return;
   if (pending || gameFinished()) return;
   const piece = live.pos.board[sq];
   if (!myTurn()) {
@@ -665,8 +688,9 @@ function select(sq, cue = true) {
   state.selected = sq;
   state.cursor = sq;
   paintMarks();
-  if (cue && myTurn()) cueIfStuck(sq);
-  else if (cue) showMoveNote('');
+  if (!cue) return;
+  if (myTurn()) cueIfStuck(sq);
+  else showMoveNote('');
 }
 
 function clearSelection() {
@@ -740,8 +764,9 @@ function onPointerDown(event) {
   const from = state.selected;
   if (from != null && attempt(from, sq)) return;
   explainNonMove(sq, from);
-  // Keep the selection after an illegal click so its legal squares stay visible.
-  if (from != null && myTurn() && sq !== from && !(piece && piece[0] === live.pos.turn)) return;
+  // With hints on, keep the selection after an illegal click so its legal squares stay visible.
+  // With hints off, clear it, as before the hints were added.
+  if (hintsOn() && from != null && myTurn() && sq !== from && !(piece && piece[0] === live.pos.turn)) return;
   clearSelection();
 }
 
@@ -1378,6 +1403,10 @@ function bind() {
   $('ply-play').addEventListener('click', toggleReplay);
   $('review-close').addEventListener('click', () => leaveReview());
   buildLevels();
+  paintHintsSetting();
+  for (const box of document.querySelectorAll('[data-hints-setting]')) {
+    box.addEventListener('change', () => setHintsSetting(box.checked));
+  }
   $('level-list').addEventListener('click', (event) => {
     const button = event.target.closest('[data-level]');
     if (!button) return;

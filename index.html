@@ -223,6 +223,13 @@
 <dialog class="sheet" id="new-dialog">
   <h2>New game</h2>
   <p class="lead">The pieces go home. The light outside stays as it is.</p>
+  <label class="hint-setting" for="hints-new">
+    <input type="checkbox" id="hints-new" data-hints-setting aria-describedby="hints-new-note">
+    <span class="hint-setting-text">
+      <span class="hint-setting-label">Illegal-move hints</span>
+      <span class="hint-setting-note" id="hints-new-note">Shake the piece and say why when a move isn&rsquo;t allowed. Beginner games against the computer always show these. Turn this on for every other game, including online games.</span>
+    </span>
+  </label>
   <div class="choices">
     <button type="button" data-human="">Two players</button>
     <button type="button" data-human="w">Play White</button>
@@ -261,6 +268,13 @@
       <button type="button" role="radio" data-mp-clock="none" aria-checked="false">No clock</button>
     </div>
   </div>
+  <label class="hint-setting" for="hints-friend">
+    <input type="checkbox" id="hints-friend" data-hints-setting aria-describedby="hints-friend-note">
+    <span class="hint-setting-text">
+      <span class="hint-setting-label">Illegal-move hints</span>
+      <span class="hint-setting-note" id="hints-friend-note">Shake the piece and say why when a move isn&rsquo;t allowed. Off unless you turn it on. This is the same setting as in New game.</span>
+    </span>
+  </label>
   <p class="mp-error" id="friend-error" role="alert" hidden></p>
   <div class="mp-dialog-actions">
     <button type="button" class="primary" id="friend-create">Create room</button>

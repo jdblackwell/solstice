@@ -1197,3 +1197,45 @@ h1 {
   60% { transform: translateX(-5%); }
   80% { transform: translateX(4%); }
 }
+
+/* ---------- Illegal-move hints setting ---------- */
+.hint-setting {
+  display: flex;
+  align-items: flex-start;
+  gap: 12px;
+  margin: 16px 0 6px;
+  padding: 10px 12px;
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  cursor: pointer;
+  text-align: left;
+}
+.hint-setting:hover { background: rgba(255, 255, 255, 0.04); }
+.hint-setting input[type="checkbox"] {
+  flex: none;
+  width: 1.2rem;
+  height: 1.2rem;
+  margin: 0.15rem 0 0;
+  accent-color: var(--accent);
+  cursor: pointer;
+}
+.hint-setting input[type="checkbox"]:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 3px;
+}
+.hint-setting-text { display: flex; flex-direction: column; gap: 3px; min-width: 0; }
+.hint-setting-label { font-weight: 600; }
+.hint-setting-note {
+  color: var(--muted);
+  font-size: 0.84rem;
+  line-height: 1.35;
+}
+.mp-dialog-actions + .hint-setting, .hint-setting + .mp-error { margin-top: 14px; }
+/* Keep the New game dialog about as tall as before the hints setting was added. */
+#new-dialog .lead { margin-bottom: 12px; }
+#new-dialog .hint-setting { margin: 0 0 12px; padding: 8px 12px; }
+#new-dialog .choices button { padding-top: 0.6rem; padding-bottom: 0.6rem; }
+#new-dialog .levels { margin-top: 14px; }
+#new-dialog .level-list { gap: 2px; }
+#new-dialog .level-list button { padding-top: 0.28rem; padding-bottom: 0.28rem; }
+#new-dialog { max-height: min(96vh, 860px); }
