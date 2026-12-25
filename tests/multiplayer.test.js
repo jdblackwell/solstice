@@ -7,7 +7,10 @@ import {
   isValidRoomCode,
   isAllowedOrigin,
   hasInsufficientMatingMaterial,
+  MAX_NAME_LENGTH,
+  sanitizePlayerName,
   createRoom,
+  setPlayerName,
   claimSeat,
   applyMove,
   checkTimeout,
@@ -236,4 +239,56 @@ test('online journal entries preserve opponent, clock, and timeout/agreement out
   assert.deepEqual(parsed.games[1].online, { opponent: 'Friend', clock: '5+3' });
   assert.equal(resultTitle(parsed.games[1].over), 'White wins');
   assert.equal(resultNote(parsed.games[1].over), 'Out of time');
+});
+
+test('player names are sanitized, capped at 24 chars, exposed in snapshot, and swapped on rematch', () => {
+  assert.equal(sanitizePlayerName('  Java\t\nHax  '), 'Java Hax');
+  assert.equal(sanitizePlayerName('A'.repeat(40)).length, MAX_NAME_LENGTH);
+  assert.equal(sanitizePlayerName('\u0000\u0007  '), '');
+  assert.equal(sanitizePlayerName(null), '');
+
+  const t0 = 1_000_000;
+  const { room } = createRoom({
+    code: 'NAME2345',
+    color: 'w',
+    timeControl: '5+3',
+    creatorName: '  Java\nBlackwell  ',
+    now: t0,
+  });
+  claimSeat(room, '', t0 + 100);
+  const res = setPlayerName(room, 'b', 'Voithos\u0007   Friend', t0 + 200);
+  assert.equal(res.ok, true);
+  assert.equal(res.changed, true);
+  assert.equal(res.name, 'Voithos Friend');
+
+  const snap1 = publicSnapshot(room, 'w', { w: true, b: true }, t0 + 300);
+  assert.deepEqual(snap1.names, { w: 'Java Blackwell', b: 'Voithos Friend' });
+
+  // Finish and rematch -> names swap with colors
+  resignGame(room, 'w', t0 + 400);
+  requestRematch(room, 'w', t0 + 500);
+  requestRematch(room, 'b', t0 + 600);
+  const snap2 = publicSnapshot(room, 'w', { w: true, b: true }, t0 + 700);
+  assert.deepEqual(snap2.names, { w: 'Voithos Friend', b: 'Java Blackwell' });
+});
+
+test('applyMove deduplicates resent clientMoveId and rejects stale ply', () => {
+  const t0 = 1_000_000;
+  const { room } = createRoom({ code: 'IDEM2345', color: 'w', timeControl: 'none', now: t0 });
+  claimSeat(room, '', t0);
+
+  const first = applyMove(room, 'w', { ...mv('e2e4'), ply: 0, clientMoveId: 'm-1' }, t0 + 100);
+  assert.equal(first.ok, true);
+  assert.equal(room.moves.length, 1);
+
+  // Resent after reconnect -> duplicate ok, no second move added
+  const dup = applyMove(room, 'w', { ...mv('e2e4'), ply: 0, clientMoveId: 'm-1' }, t0 + 200);
+  assert.equal(dup.ok, true);
+  assert.equal(dup.duplicate, true);
+  assert.equal(room.moves.length, 1);
+
+  // Different clientMoveId with stale ply -> rejected as stale_state
+  const stale = applyMove(room, 'b', { ...mv('e7e5'), ply: 0, clientMoveId: 'm-2' }, t0 + 300);
+  assert.equal(stale.ok, false);
+  assert.equal(stale.error, 'stale_state');
 });

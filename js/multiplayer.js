@@ -3,6 +3,40 @@
 export const DEFAULT_MP_URL = 'https://solstice-rooms.javahax.workers.dev';
 const PROD_ORIGIN = 'https://solstice-chess.pages.dev';
 const TOKEN_PREFIX = 'solstice-mp-token:';
+const NAME_KEY = 'solstice-mp-name';
+const MAX_NAME_LENGTH = 24;
+const CLOSE_REPLACED = 4009;
+const PING_INTERVAL_MS = 25_000;
+const PONG_TIMEOUT_MS = 60_000;
+const ACK_RETRY_MS = 3_500;
+
+export function sanitizeName(raw) {
+  if (typeof raw !== 'string') return '';
+  return raw
+    .replace(/[\u0000-\u001f\u007f]/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim()
+    .slice(0, MAX_NAME_LENGTH);
+}
+
+export function storedPlayerName() {
+  try {
+    return sanitizeName(localStorage.getItem(NAME_KEY) || '');
+  } catch {
+    return '';
+  }
+}
+
+export function savePlayerName(name) {
+  const clean = sanitizeName(name);
+  try {
+    if (clean) localStorage.setItem(NAME_KEY, clean);
+    else localStorage.removeItem(NAME_KEY);
+  } catch {
+    // storage unavailable
+  }
+  return clean;
+}
 
 export function getWorkerBaseUrl() {
   try {
@@ -63,12 +97,14 @@ export function saveSeatToken(code, token) {
   }
 }
 
-export async function createOnlineRoom({ color = 'random', timeControl = '5+3' } = {}) {
+export async function createOnlineRoom({ color = 'random', timeControl = '5+3', name = '' } = {}) {
+  const cleanName = sanitizeName(name);
+  if (name !== undefined) savePlayerName(cleanName);
   const base = getWorkerBaseUrl();
   const res = await fetch(`${base}/api/rooms`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ color, timeControl }),
+    body: JSON.stringify({ color, timeControl, name: cleanName }),
   });
   let data = null;
   try {
@@ -93,76 +129,171 @@ export function connectRoom(code, handlers = {}) {
   let retryAttempt = 0;
   let retryTimer = 0;
   let pingTimer = 0;
+  let ackTimer = 0;
+  let lastActivityAt = Date.now();
+  let moveSeq = 0;
+  let pendingMove = null; // { type: 'move', from, to, promo, ply, clientMoveId, attempts }
+
+  function clearAckTimer() {
+    clearTimeout(ackTimer);
+    ackTimer = 0;
+  }
 
   function clearTimers() {
     clearTimeout(retryTimer);
     clearInterval(pingTimer);
+    clearAckTimer();
     retryTimer = 0;
     pingTimer = 0;
+  }
+
+  function clearPendingMove() {
+    pendingMove = null;
+    clearAckTimer();
+  }
+
+  function flushPendingMove() {
+    if (!pendingMove || closedByUser) return;
+    if (!ws || ws.readyState !== WebSocket.OPEN) return;
+    const current = pendingMove;
+    current.attempts = (current.attempts || 0) + 1;
+    try {
+      ws.send(JSON.stringify({
+        type: 'move',
+        from: current.from,
+        to: current.to,
+        promo: current.promo,
+        ply: current.ply,
+        clientMoveId: current.clientMoveId,
+      }));
+    } catch {
+      return;
+    }
+    clearAckTimer();
+    ackTimer = window.setTimeout(() => {
+      if (!pendingMove || pendingMove.clientMoveId !== current.clientMoveId || closedByUser) return;
+      if (pendingMove.attempts < 2 && ws && ws.readyState === WebSocket.OPEN) {
+        flushPendingMove();
+      } else if (ws) {
+        // Socket may be half-open; recycle it so welcome + resend recovers cleanly.
+        try { ws.close(4000, 'Ack timeout'); } catch {}
+      }
+    }, ACK_RETRY_MS);
   }
 
   function openSocket() {
     if (closedByUser) return;
     clearTimers();
     const token = storedSeatToken(cleanCode);
+    const name = storedPlayerName();
     const wsUrl = new URL(`${wsBase}/api/rooms/${encodeURIComponent(cleanCode)}/ws`);
     if (token) wsUrl.searchParams.set('token', token);
+    if (name) wsUrl.searchParams.set('name', name);
 
+    let sock;
     try {
-      ws = new WebSocket(wsUrl.toString());
+      sock = new WebSocket(wsUrl.toString());
     } catch {
       scheduleReconnect();
       return;
     }
+    ws = sock;
 
-    ws.addEventListener('open', () => {
+    sock.addEventListener('open', () => {
+      if (sock !== ws) return;
       retryAttempt = 0;
+      lastActivityAt = Date.now();
       handlers.onOpen?.();
       pingTimer = window.setInterval(() => {
-        if (ws && ws.readyState === WebSocket.OPEN) {
-          ws.send(JSON.stringify({ type: 'ping' }));
+        if (sock !== ws || sock.readyState !== WebSocket.OPEN) return;
+        if (Date.now() - lastActivityAt > PONG_TIMEOUT_MS) {
+          try { sock.close(4000, 'Keepalive timeout'); } catch {}
+          return;
         }
-      }, 25_000);
+        try {
+          sock.send('ping');
+        } catch {
+          // close event will trigger reconnect
+        }
+      }, PING_INTERVAL_MS);
     });
 
-    ws.addEventListener('message', (event) => {
+    sock.addEventListener('message', (event) => {
+      if (sock !== ws) return;
+      lastActivityAt = Date.now();
+      if (event.data === 'pong') return;
+
       let msg;
       try {
         msg = JSON.parse(event.data);
       } catch {
         return;
       }
+      if (msg.type === 'pong') return;
+
       if (msg.type === 'welcome') {
         if (msg.token) saveSeatToken(cleanCode, msg.token);
+        if (pendingMove && msg.state) {
+          const movesLen = Array.isArray(msg.state.moves) ? msg.state.moves.length : 0;
+          if (movesLen > pendingMove.ply || msg.state.status !== 'playing' || msg.state.over) {
+            clearPendingMove();
+          }
+        }
         handlers.onState?.(msg.state, { welcome: true });
+        if (pendingMove) flushPendingMove();
+      } else if (msg.type === 'ack') {
+        if (pendingMove && (!msg.clientMoveId || msg.clientMoveId === pendingMove.clientMoveId)) {
+          clearPendingMove();
+        }
+        if (msg.state) handlers.onState?.(msg.state, { welcome: false });
       } else if (msg.type === 'state') {
+        if (pendingMove && msg.state && Array.isArray(msg.state.moves) && msg.state.moves.length > pendingMove.ply) {
+          clearPendingMove();
+        }
         handlers.onState?.(msg.state, { welcome: false });
       } else if (msg.type === 'presence') {
         handlers.onPresence?.(msg.presence);
       } else if (msg.type === 'rejected') {
+        clearPendingMove();
         if (msg.state) handlers.onState?.(msg.state, { welcome: false });
-        handlers.onRejected?.(msg.error);
+        handlers.onRejected?.(msg.error, msg.message || 'Move could not be played.');
+      } else if (msg.type === 'replaced') {
+        closedByUser = true;
+        clearTimers();
+        clearPendingMove();
+        handlers.onReplaced?.(msg.message || 'Opened in another tab.');
       } else if (msg.type === 'room_full') {
         closedByUser = true;
+        clearTimers();
+        clearPendingMove();
         handlers.onFatal?.('room_full', msg.message || 'This room is already full.');
       } else if (msg.type === 'error') {
         if (msg.code === 'not_found') closedByUser = true;
+        clearPendingMove();
         handlers.onFatal?.(msg.code || 'error', msg.message || 'Unable to join this room.');
       }
     });
 
-    ws.addEventListener('close', (event) => {
+    sock.addEventListener('close', (event) => {
+      if (sock !== ws) return;
       clearTimers();
       if (closedByUser) return;
+      if (event.code === CLOSE_REPLACED) {
+        closedByUser = true;
+        clearPendingMove();
+        handlers.onReplaced?.(event.reason || 'Opened in another tab.');
+        return;
+      }
       if (event.code === 4003 || event.code === 4004) {
         closedByUser = true;
+        clearPendingMove();
         return;
       }
       handlers.onDisconnect?.();
       scheduleReconnect();
     });
 
-    ws.addEventListener('error', () => {
+    sock.addEventListener('error', () => {
       // close event follows and triggers reconnect
     });
   }
@@ -175,16 +306,36 @@ export function connectRoom(code, handlers = {}) {
   }
 
   function send(payload) {
-    if (!ws || ws.readyState !== WebSocket.OPEN) return false;
-    ws.send(JSON.stringify(payload));
-    return true;
+    if (closedByUser || !ws || ws.readyState !== WebSocket.OPEN) return false;
+    try {
+      ws.send(JSON.stringify(payload));
+      return true;
+    } catch {
+      return false;
+    }
   }
 
   openSocket();
 
   return {
     sendMove(move) {
-      return send({ type: 'move', from: move.from, to: move.to, promo: move.promo || null });
+      if (closedByUser) return false;
+      const clientMoveId = `m-${Date.now().toString(36)}-${(++moveSeq).toString(36)}`;
+      pendingMove = {
+        type: 'move',
+        from: move.from,
+        to: move.to,
+        promo: move.promo || null,
+        ply: typeof move.ply === 'number' ? move.ply : undefined,
+        clientMoveId,
+        attempts: 0,
+      };
+      flushPendingMove();
+      return true;
+    },
+    setName(name) {
+      const clean = savePlayerName(name);
+      return send({ type: 'set_name', name: clean });
     },
     resign() { return send({ type: 'resign' }); },
     offerDraw() { return send({ type: 'offer_draw' }); },
@@ -195,9 +346,11 @@ export function connectRoom(code, handlers = {}) {
     close() {
       closedByUser = true;
       clearTimers();
+      clearPendingMove();
       if (ws) {
-        try { ws.close(1000, 'Left room'); } catch {}
+        const closing = ws;
         ws = null;
+        try { closing.close(1000, 'Left room'); } catch {}
       }
     },
   };

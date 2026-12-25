@@ -3,6 +3,7 @@ import {
 } from '../../js/chess.js';
 
 export const IDLE_TTL_MS = 24 * 60 * 60 * 1000; // 24 hours
+export const MAX_NAME_LENGTH = 24;
 
 export const TIME_CONTROLS = {
   'none':  { id: 'none',  label: 'No clock', initialMs: 0,           incrementMs: 0 },
@@ -19,6 +20,15 @@ export const TEST_TIME_CONTROLS = {
 
 const CODE_ALPHABET = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
 const CODE_LENGTH = 8;
+
+export function sanitizePlayerName(raw) {
+  if (typeof raw !== 'string') return '';
+  return raw
+    .replace(/[\u0000-\u001f\u007f]/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim()
+    .slice(0, MAX_NAME_LENGTH);
+}
 
 export function generateRoomCode() {
   const bytes = new Uint8Array(CODE_LENGTH);
@@ -91,6 +101,7 @@ export function createRoom({
   code,
   color = 'random',
   timeControl = '5+3',
+  creatorName = '',
   now = Date.now(),
   allowTestClocks = false,
   randomBit = null,
@@ -112,6 +123,9 @@ export function createRoom({
   const seats = { w: null, b: null };
   seats[creatorColor] = creatorToken;
 
+  const names = { w: '', b: '' };
+  names[creatorColor] = sanitizePlayerName(creatorName);
+
   const room = {
     v: 1,
     code,
@@ -121,7 +135,9 @@ export function createRoom({
     status: 'waiting', // 'waiting' | 'playing' | 'finished'
     timeControl: { ...tc },
     seats,
+    names,
     moves: [],
+    recentMoveIds: [],
     over: null,
     drawOffer: null, // 'w' | 'b' | null
     rematch: { w: false, b: false },
@@ -134,6 +150,20 @@ export function createRoom({
   };
 
   return { room, seat: creatorColor, token: creatorToken };
+}
+
+export function setPlayerName(room, seat, rawName, now = Date.now()) {
+  if (seat !== 'w' && seat !== 'b') return { ok: false, changed: false, name: '' };
+  if (!room.names || typeof room.names !== 'object') {
+    room.names = { w: '', b: '' };
+  }
+  const clean = sanitizePlayerName(rawName);
+  if (room.names[seat] === clean) {
+    return { ok: true, changed: false, name: clean };
+  }
+  room.names[seat] = clean;
+  room.lastActivityAt = now;
+  return { ok: true, changed: true, name: clean };
 }
 
 export function seatForToken(room, token) {
@@ -212,6 +242,13 @@ export function checkTimeout(room, now = Date.now()) {
 }
 
 export function applyMove(room, seat, moveInput, now = Date.now()) {
+  const clientMoveId = typeof moveInput?.clientMoveId === 'string' && moveInput.clientMoveId.length > 0
+    ? moveInput.clientMoveId.slice(0, 64)
+    : null;
+  if (clientMoveId && Array.isArray(room.recentMoveIds) && room.recentMoveIds.includes(clientMoveId)) {
+    return { ok: true, duplicate: true };
+  }
+
   if (room.status !== 'playing' || room.over) {
     return { ok: false, error: 'not_playing' };
   }
@@ -223,6 +260,9 @@ export function applyMove(room, seat, moveInput, now = Date.now()) {
   const promo = moveInput?.promo || null;
   if (!Number.isInteger(from) || !Number.isInteger(to)) {
     return { ok: false, error: 'invalid_move' };
+  }
+  if (typeof moveInput?.ply === 'number' && moveInput.ply !== room.moves.length) {
+    return { ok: false, error: 'stale_state' };
   }
 
   const { pos, keys } = replayMoves(room.moves);
@@ -250,6 +290,11 @@ export function applyMove(room, seat, moveInput, now = Date.now()) {
 
   makeMove(pos, legal);
   room.moves.push({ from: legal.from, to: legal.to, promo: legal.promo || null });
+  if (clientMoveId) {
+    if (!Array.isArray(room.recentMoveIds)) room.recentMoveIds = [];
+    room.recentMoveIds.push(clientMoveId);
+    if (room.recentMoveIds.length > 8) room.recentMoveIds.shift();
+  }
   keys.push(positionKey(pos));
   room.drawOffer = null;
   room.lastActivityAt = now;
@@ -334,9 +379,15 @@ export function requestRematch(room, seat, now = Date.now()) {
     const prevW = room.seats.w;
     room.seats.w = room.seats.b;
     room.seats.b = prevW;
+    if (room.names && typeof room.names === 'object') {
+      const prevNameW = room.names.w || '';
+      room.names.w = room.names.b || '';
+      room.names.b = prevNameW;
+    }
     room.gameNumber += 1;
     room.status = 'playing';
     room.moves = [];
+    room.recentMoveIds = [];
     room.over = null;
     room.drawOffer = null;
     room.rematch = { w: false, b: false };
@@ -375,6 +426,10 @@ export function publicSnapshot(room, seat, presence, now = Date.now()) {
     status: room.status,
     seat,
     timeControl: room.timeControl,
+    names: {
+      w: room.names?.w || '',
+      b: room.names?.b || '',
+    },
     moves: room.moves,
     over: room.over,
     drawOffer: room.drawOffer,

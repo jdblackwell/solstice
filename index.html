@@ -79,11 +79,11 @@
 
     <section class="table">
       <div class="frame">
-        <div class="tray" id="tray-top"><span class="diff" id="diff-top"></span><div class="caps" id="caps-top"></div><span class="clock" id="clock-top" aria-label="Opponent clock" hidden></span></div>
+        <div class="tray" id="tray-top"><span class="diff" id="diff-top"></span><div class="caps" id="caps-top"></div><span class="tray-meta"><span class="player-name" id="name-top" hidden></span><span class="clock" id="clock-top" aria-label="Opponent clock" hidden></span></span></div>
         <div class="ranks" id="ranks"></div>
         <div class="board" id="board" tabindex="0" role="grid" aria-label="Chessboard"></div>
         <div class="files" id="files"></div>
-        <div class="tray" id="tray-bottom"><span class="diff" id="diff-bottom"></span><div class="caps" id="caps-bottom"></div><span class="clock" id="clock-bottom" aria-label="Your clock" hidden></span></div>
+        <div class="tray" id="tray-bottom"><span class="diff" id="diff-bottom"></span><div class="caps" id="caps-bottom"></div><span class="tray-meta"><span class="player-name" id="name-bottom" hidden></span><span class="clock" id="clock-bottom" aria-label="Your clock" hidden></span></span></div>
       </div>
     </section>
 
@@ -108,6 +108,15 @@
           <button type="button" id="mp-native-share" hidden>Share</button>
         </div>
       </div>
+      <form class="mp-name-bar" id="mp-name-bar" hidden>
+        <label class="mp-share-label" for="mp-join-name">Your name (optional)</label>
+        <div class="mp-share-row">
+          <input type="text" id="mp-join-name" maxlength="24" placeholder="e.g. Alex" autocomplete="nickname">
+          <button type="submit" class="primary" id="mp-join-name-save">Set</button>
+          <button type="button" class="link" id="mp-join-name-skip">Skip</button>
+        </div>
+      </form>
+      <p class="mp-notice" id="mp-notice" role="status" aria-live="polite" hidden></p>
       <div class="mp-banner" id="mp-draw-banner" role="status" hidden>
         <span id="mp-draw-text">Friend offers a draw.</span>
         <span class="mp-banner-actions">
@@ -230,6 +239,10 @@
 <dialog class="sheet" id="friend-dialog">
   <h2>Play a friend</h2>
   <p class="lead">Open a private table and share the link. No accounts needed. Coach turns off during online games.</p>
+  <div class="mp-field">
+    <label class="kicker" for="mp-name-input">Your name (optional)</label>
+    <input type="text" class="mp-text-input" id="mp-name-input" maxlength="24" placeholder="e.g. Java" autocomplete="nickname">
+  </div>
   <div class="mp-field">
     <p class="kicker" id="mp-color-label">Your color</p>
     <div class="segment mp-segment" id="mp-color-choices" role="radiogroup" aria-labelledby="mp-color-label">

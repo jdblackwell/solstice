@@ -5,6 +5,7 @@ import {
   isValidRoomCode,
   isAllowedOrigin,
   createRoom,
+  setPlayerName,
   claimSeat,
   seatForToken,
   checkTimeout,
@@ -16,6 +17,19 @@ import {
   nextAlarmAt,
   publicSnapshot,
 } from './room-logic.js';
+
+const CLOSE_REPLACED = 4009;
+
+function moveErrorMessage(code) {
+  switch (code) {
+    case 'not_your_turn': return 'Wait for your turn.';
+    case 'illegal_move': return 'That move is not legal.';
+    case 'not_playing': return 'This game is not active.';
+    case 'stale_state': return 'Board updated — try again.';
+    case 'timeout': return 'Time expired.';
+    default: return 'Move could not be played.';
+  }
+}
 
 function corsHeaders(origin) {
   const headers = {
@@ -42,6 +56,10 @@ function jsonResponse(data, status, origin) {
 export class GameRoom extends DurableObject {
   constructor(ctx, env) {
     super(ctx, env);
+    // Keepalive ping/pong handled at the edge without waking the DO from hibernation.
+    if (typeof this.ctx.setWebSocketAutoResponse === 'function' && typeof WebSocketRequestResponsePair === 'function') {
+      this.ctx.setWebSocketAutoResponse(new WebSocketRequestResponsePair('ping', 'pong'));
+    }
     this.ctx.blockConcurrencyWhile(async () => {
       this.ctx.storage.sql.exec(`
         CREATE TABLE IF NOT EXISTS room_state (
@@ -86,9 +104,10 @@ export class GameRoom extends DurableObject {
     return presence;
   }
 
-  broadcastState(room, now = Date.now()) {
+  broadcastState(room, now = Date.now(), excludeWs = null) {
     const presence = this.currentPresence();
     for (const ws of this.ctx.getWebSockets()) {
+      if (excludeWs && ws === excludeWs) continue;
       const att = ws.deserializeAttachment();
       if (!att || !att.token) continue;
       // Resolve seat from token so rematch color swaps stay accurate.
@@ -137,6 +156,7 @@ export class GameRoom extends DurableObject {
           code: body.code,
           color: body.color,
           timeControl: body.timeControl,
+          creatorName: body.name || '',
           now,
           allowTestClocks,
         });
@@ -169,6 +189,7 @@ export class GameRoom extends DurableObject {
         code: room.code,
         status: room.status,
         timeControl: room.timeControl,
+        names: { w: room.names?.w || '', b: room.names?.b || '' },
         seatsFilled: { w: !!room.seats.w, b: !!room.seats.b },
       }, 200, origin);
     }
@@ -198,11 +219,22 @@ export class GameRoom extends DurableObject {
         return new Response(null, { status: 101, webSocket: client });
       }
 
-      // Close any stale socket held by the same seat token so presence stays 1:1.
+      const nameParam = url.searchParams.get('name');
+      if (nameParam && nameParam.trim()) {
+        setPlayerName(room, claimed.seat, nameParam, now);
+      }
+
+      // Cleanly supersede any older socket holding the same seat so only one tab owns a color.
       for (const existing of this.ctx.getWebSockets()) {
         const att = existing.deserializeAttachment();
-        if (att && att.token === claimed.token) {
-          try { existing.close(1000, 'Replaced by new connection'); } catch {}
+        if (att && (att.token === claimed.token || att.seat === claimed.seat)) {
+          try {
+            existing.send(JSON.stringify({
+              type: 'replaced',
+              message: 'Opened in another tab.',
+            }));
+          } catch {}
+          try { existing.close(CLOSE_REPLACED, 'Opened in another tab'); } catch {}
         }
       }
 
@@ -221,7 +253,7 @@ export class GameRoom extends DurableObject {
       }));
 
       // Notify opponent (and sync status if room transitioned waiting -> playing).
-      this.broadcastState(room, now);
+      this.broadcastState(room, now, server);
 
       return new Response(null, { status: 101, webSocket: client });
     }
@@ -230,6 +262,12 @@ export class GameRoom extends DurableObject {
   }
 
   async webSocketMessage(ws, raw) {
+    const text = typeof raw === 'string' ? raw : new TextDecoder().decode(raw);
+    if (text === 'ping') {
+      try { ws.send('pong'); } catch {}
+      return;
+    }
+
     const room = this.loadRoom();
     if (!room) {
       ws.send(JSON.stringify({ type: 'error', code: 'not_found', message: 'Room expired.' }));
@@ -246,7 +284,7 @@ export class GameRoom extends DurableObject {
 
     let msg;
     try {
-      msg = JSON.parse(typeof raw === 'string' ? raw : new TextDecoder().decode(raw));
+      msg = JSON.parse(text);
     } catch {
       return;
     }
@@ -258,17 +296,34 @@ export class GameRoom extends DurableObject {
     }
 
     let changed = false;
+    let ackMoveId = null;
+
     if (msg.type === 'move') {
       const res = applyMove(room, seat, msg, now);
-      if (res.ok || res.timedOut) changed = true;
-      else {
+      if (res.duplicate) {
         ws.send(JSON.stringify({
-          type: 'rejected',
-          error: res.error,
+          type: 'ack',
+          clientMoveId: msg.clientMoveId || null,
           state: publicSnapshot(room, seat, this.currentPresence(), now),
         }));
         return;
       }
+      if (res.ok || res.timedOut) {
+        changed = true;
+        if (res.ok && msg.clientMoveId) ackMoveId = msg.clientMoveId;
+      } else {
+        ws.send(JSON.stringify({
+          type: 'rejected',
+          clientMoveId: msg.clientMoveId || null,
+          error: res.error,
+          message: moveErrorMessage(res.error),
+          state: publicSnapshot(room, seat, this.currentPresence(), now),
+        }));
+        return;
+      }
+    } else if (msg.type === 'set_name') {
+      const res = setPlayerName(room, seat, msg.name, now);
+      if (res.changed) changed = true;
     } else if (msg.type === 'resign') {
       const res = resignGame(room, seat, now);
       if (res.ok || res.timedOut) changed = true;
@@ -298,11 +353,17 @@ export class GameRoom extends DurableObject {
     if (changed) {
       this.saveRoom(room);
       await this.scheduleAlarm(room, now);
+      if (ackMoveId) {
+        try {
+          ws.send(JSON.stringify({ type: 'ack', clientMoveId: ackMoveId }));
+        } catch {}
+      }
       this.broadcastState(room, now);
     }
   }
 
-  async webSocketClose(ws) {
+  async webSocketClose(ws, code) {
+    if (code === CLOSE_REPLACED) return;
     const room = this.loadRoom();
     if (!room) return;
     this.broadcastPresence(room, Date.now());
@@ -380,6 +441,7 @@ export default {
             code,
             color: body.color || 'random',
             timeControl: body.timeControl || '5+3',
+            name: body.name || '',
           }),
         });
         if (res.status === 409) continue;

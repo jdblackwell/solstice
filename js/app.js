@@ -11,6 +11,7 @@ import {
 import { createAmbient } from './ambient.js';
 import {
   createOnlineRoom, connectRoom, shareUrlForRoom, formatClock,
+  storedPlayerName, savePlayerName,
 } from './multiplayer.js';
 
 const SEASONS = {
@@ -73,7 +74,9 @@ const squares = [];
 let placed = new Map();
 let bits = [];
 let audioCtx = null;
+let userGestured = false;
 let online = null;
+let mpNoticeTimer = 0;
 let clockTimer = 0;
 let friendChoice = { color: 'random', clock: '5+3' };
 
@@ -167,7 +170,7 @@ function derive(moves) {
 function myTurn() {
   if (review || !live || thinking || pending) return false;
   if (online) {
-    return !!(online.connected && online.status === 'playing' && !online.over && online.seat && live.pos.turn === online.seat);
+    return !!(!online.fatal && !online.replaced && online.status === 'playing' && !online.over && online.seat && live.pos.turn === online.seat);
   }
   if (state.over || live.over) return false;
   if (state.human && live.pos.turn !== state.human) return false;
@@ -272,7 +275,14 @@ function layoutSquares() {
   }
 }
 
+function pieceElAt(sq) {
+  if (!live) return null;
+  const piece = live.roster.find((p) => !p.captured && p.sq === sq);
+  return piece ? pieceEls.get(piece.id) : null;
+}
+
 function syncPieces(roster, animate) {
+  for (let sq = 0; sq < 64; sq++) squares[sq].classList.remove('mine');
   for (const piece of roster) {
     const el = pieceEls.get(piece.id);
     const kind = piece.color + piece.type;
@@ -281,7 +291,9 @@ function syncPieces(roster, animate) {
       el.innerHTML = pieceMarkup(piece.color, piece.type);
     }
     const prev = placed.get(piece.id);
-    el.classList.toggle('mine', !piece.captured && myTurn() && piece.color === live.pos.turn);
+    const isMine = !piece.captured && myTurn() && piece.color === live.pos.turn;
+    el.classList.toggle('mine', isMine);
+    if (isMine && squares[piece.sq]) squares[piece.sq].classList.add('mine');
     if (piece.captured) {
       if (animate && prev && !prev.captured) el.classList.add('taking');
       el.classList.add('in-tray');
@@ -364,9 +376,19 @@ function paintMoves(sans) {
   const played = review ? review.ply : sans.length;
   empty.hidden = sans.length > 0;
   if (!sans.length) {
-    empty.textContent = state.human && live.pos.turn !== state.human
-      ? 'The first move is coming.'
-      : 'The first move is yours.';
+    if (online && !review) {
+      if (online.status === 'waiting') {
+        empty.textContent = 'Waiting for your friend to join.';
+      } else if (online.seat && live.pos.turn !== online.seat) {
+        empty.textContent = 'Waiting for White\u2019s first move.';
+      } else {
+        empty.textContent = 'The first move is yours.';
+      }
+    } else {
+      empty.textContent = state.human && live.pos.turn !== state.human
+        ? 'The first move is coming.'
+        : 'The first move is yours.';
+    }
     return;
   }
   for (let i = 0; i < sans.length; i += 2) {
@@ -449,7 +471,7 @@ function paintStatus() {
     } else {
       const you = online.seat === 'w' ? 'You have the white pieces' : online.seat === 'b' ? 'You have the black pieces' : 'Joining table';
       const tc = online.timeControl?.id && online.timeControl.id !== 'none' ? ` · ${online.timeControl.label}` : ' · No clock';
-      $('sub').textContent = `${you} · Online vs Friend${tc}`;
+      $('sub').textContent = `${you} · Online vs ${onlineOpponentName()}${tc}`;
     }
   } else {
     const level = levelById(state.level);
@@ -499,7 +521,17 @@ function commit(move) {
   if (online) {
     state.selected = null;
     closePromo();
-    online.connection?.sendMove({ from: move.from, to: move.to, promo: move.promo || null });
+    const sent = online.connection?.sendMove({
+      from: move.from,
+      to: move.to,
+      promo: move.promo || null,
+      ply: online.moves.length,
+    });
+    if (!sent) {
+      refresh(false);
+      showMpNotice('Could not send move right now.');
+      return;
+    }
     paintMarks();
     return;
   }
@@ -587,22 +619,19 @@ function choosePromo(type) {
 
 function onPointerDown(event) {
   if (event.button !== 0) return;
-  const pieceEl = event.target.closest('.piece');
-  if (pieceEl && !pieceEl.classList.contains('in-tray')) {
-    const sq = Number(pieceEl.dataset.sq);
-    const piece = live.pos.board[sq];
-    if (piece && myTurn() && piece[0] === live.pos.turn) {
-      select(sq);
+  const sqEl = event.target.closest('.sq');
+  const sq = sqEl ? Number(sqEl.dataset.sq) : squareAt(event);
+  if (sq == null || Number.isNaN(sq)) return;
+  const piece = live.pos.board[sq];
+  if (piece && myTurn() && piece[0] === live.pos.turn) {
+    select(sq);
+    const pieceEl = pieceElAt(sq);
+    if (pieceEl) {
       drag = { el: pieceEl, from: sq, x: event.clientX, y: event.clientY, moved: false, pointerId: event.pointerId };
-      pieceEl.setPointerCapture(event.pointerId);
-      return;
+      try { board.setPointerCapture(event.pointerId); } catch {}
     }
-    if (state.selected != null) attempt(state.selected, sq);
     return;
   }
-  const sqEl = event.target.closest('.sq');
-  if (!sqEl) return;
-  const sq = Number(sqEl.dataset.sq);
   if (state.selected != null && attempt(state.selected, sq)) return;
   clearSelection();
 }
@@ -614,6 +643,7 @@ function onPointerMove(event) {
   if (!drag.moved && dx * dx + dy * dy < 36) return;
   drag.moved = true;
   drag.el.classList.add('dragging');
+  board.classList.add('dragging');
   const rect = board.getBoundingClientRect();
   const size = rect.width / 8;
   drag.el.style.transition = 'none';
@@ -627,8 +657,12 @@ function onPointerUp(event) {
   if (!drag || event.pointerId !== drag.pointerId) return;
   const info = drag;
   drag = null;
+  try {
+    if (board.hasPointerCapture(event.pointerId)) board.releasePointerCapture(event.pointerId);
+  } catch {}
   for (const el of squares) el.classList.remove('hover');
   info.el.classList.remove('dragging');
+  board.classList.remove('dragging');
   if (!info.moved) return;
   const sq = squareAt(event);
   if (sq != null && attempt(info.from, sq)) return;
@@ -730,8 +764,9 @@ try {
 }
 
 function ctx() {
+  if (!userGestured) return null;
   if (!audioCtx) audioCtx = new AudioContext();
-  if (audioCtx.state === 'suspended') audioCtx.resume();
+  if (audioCtx.state === 'suspended') audioCtx.resume().catch(() => {});
   return audioCtx;
 }
 
@@ -757,14 +792,15 @@ function applyAmbientPrefs() {
 function syncAmbient() {
   applyAmbientPrefs();
   ambient.setEnabled(ambientWanted());
-  if (!ambientWanted()) return;
+  if (!ambientWanted() || !userGestured) return;
   const context = ctx();
+  if (!context) return;
   const kick = () => {
     ambient.start();
     ambient.setSeason();
   };
   if (context.state === 'suspended') {
-    Promise.resolve(context.resume()).then(kick).catch(kick);
+    Promise.resolve(context.resume()).then(kick).catch(() => {});
   } else {
     kick();
   }
@@ -795,13 +831,9 @@ function setAudioShelf(open, persist = true) {
 }
 
 function loadAudioShelf() {
-  let open = false;
-  try {
-    open = localStorage.getItem(AUDIO_SHELF_KEY) === 'open';
-  } catch {
-    open = false;
-  }
-  setAudioShelf(open, false);
+  // Always start collapsed so the side panel stays focused on the game;
+  // audio preferences themselves remain saved in state.
+  setAudioShelf(false, false);
 }
 
 function refreshAmbientUi() {
@@ -829,8 +861,9 @@ function refreshAmbientUi() {
 }
 
 function noiseTap(freq, gainValue, dur) {
-  if (!state.sound) return;
+  if (!state.sound || !userGestured) return;
   const context = ctx();
+  if (!context) return;
   const length = Math.floor(context.sampleRate * dur);
   const buffer = context.createBuffer(1, length, context.sampleRate);
   const data = buffer.getChannelData(0);
@@ -850,8 +883,9 @@ function noiseTap(freq, gainValue, dur) {
 }
 
 function tone(freq, dur, gainValue) {
-  if (!state.sound) return;
+  if (!state.sound || !userGestured) return;
   const context = ctx();
+  if (!context) return;
   const osc = context.createOscillator();
   const gain = context.createGain();
   osc.type = 'sine';
@@ -865,6 +899,7 @@ function tone(freq, dur, gainValue) {
 }
 
 function playSound(notation) {
+  if (!userGestured) return;
   if (ambientWanted()) {
     syncAmbient();
     ambient.duck();
@@ -985,6 +1020,18 @@ function frame(time) {
 }
 
 function bind() {
+  const unlockAudioOnGesture = () => {
+    if (userGestured) return;
+    userGestured = true;
+    window.removeEventListener('pointerdown', unlockAudioOnGesture, true);
+    window.removeEventListener('keydown', unlockAudioOnGesture, true);
+    window.removeEventListener('click', unlockAudioOnGesture, true);
+    if (ambientWanted()) syncAmbient();
+  };
+  window.addEventListener('pointerdown', unlockAudioOnGesture, { capture: true, passive: true });
+  window.addEventListener('keydown', unlockAudioOnGesture, { capture: true, passive: true });
+  window.addEventListener('click', unlockAudioOnGesture, { capture: true, passive: true });
+
   board.addEventListener('pointerdown', onPointerDown);
   board.addEventListener('pointermove', onPointerMove);
   board.addEventListener('pointerup', onPointerUp);
@@ -1011,6 +1058,7 @@ function bind() {
   $('play-friend').addEventListener('click', () => {
     $('friend-error').hidden = true;
     $('friend-error').textContent = '';
+    $('mp-name-input').value = storedPlayerName();
     $('friend-create').disabled = false;
     $('friend-create').textContent = 'Create room';
     $('friend-dialog').showModal();
@@ -1042,6 +1090,7 @@ function bind() {
       const created = await createOnlineRoom({
         color: friendChoice.color,
         timeControl: friendChoice.clock,
+        name: $('mp-name-input').value,
       });
       $('friend-dialog').close();
       joinOnlineRoom(created.code);
@@ -1054,6 +1103,20 @@ function bind() {
     }
   });
   $('mp-leave').addEventListener('click', () => leaveOnline(true));
+  $('mp-name-bar').addEventListener('submit', (event) => {
+    event.preventDefault();
+    if (!online) return;
+    const val = $('mp-join-name').value;
+    online.connection?.setName(val);
+    online.askName = false;
+    paintOnlineUi();
+    paintPlayerNames();
+  });
+  $('mp-join-name-skip').addEventListener('click', () => {
+    if (!online) return;
+    online.askName = false;
+    paintOnlineUi();
+  });
   $('mp-copy-link').addEventListener('click', async () => {
     const url = $('mp-share-url').value;
     if (!url) return;
@@ -1512,6 +1575,52 @@ function tickReplay() {
 }
 
 
+function onlineOpponentName() {
+  if (!online || !online.seat) return 'Friend';
+  const opp = online.seat === 'w' ? 'b' : 'w';
+  return online.names?.[opp] || 'Friend';
+}
+
+function showMpNotice(text) {
+  const el = $('mp-notice');
+  if (!el) return;
+  clearTimeout(mpNoticeTimer);
+  if (!text) {
+    el.hidden = true;
+    el.textContent = '';
+    return;
+  }
+  el.textContent = text;
+  el.hidden = false;
+  mpNoticeTimer = window.setTimeout(() => {
+    el.hidden = true;
+    el.textContent = '';
+  }, 3800);
+}
+
+function paintPlayerNames() {
+  const topEl = $('name-top');
+  const botEl = $('name-bottom');
+  if (!topEl || !botEl) return;
+  if (!online || online.fatal || review) {
+    topEl.hidden = true;
+    botEl.hidden = true;
+    return;
+  }
+  const topColor = state.flipped ? 'w' : 'b';
+  const botColor = topColor === 'w' ? 'b' : 'w';
+  const labelFor = (color) => {
+    const raw = online.names?.[color] || '';
+    if (online.seat === color) return raw || 'You';
+    if (online.status === 'waiting' && !online.seatsFilled?.[color]) return 'Waiting…';
+    return raw || 'Friend';
+  };
+  topEl.textContent = labelFor(topColor);
+  botEl.textContent = labelFor(botColor);
+  topEl.hidden = false;
+  botEl.hidden = false;
+}
+
 function syncOnlineJournal() {
   if (!online || !online.over || !online.moves.length) return;
   const entryId = `mp-${online.code}-g${online.gameNumber || 1}`;
@@ -1523,7 +1632,7 @@ function syncOnlineJournal() {
     human: online.seat,
     level: null,
     online: {
-      opponent: 'Friend',
+      opponent: onlineOpponentName(),
       clock: online.timeControl?.id && online.timeControl.id !== 'none' ? online.timeControl.label : null,
     },
     over: online.over,
@@ -1535,13 +1644,17 @@ function syncOnlineJournal() {
 function paintOnlineUi() {
   const strip = $('mp-strip');
   const share = $('mp-share');
+  const nameBar = $('mp-name-bar');
   const drawBanner = $('mp-draw-banner');
   const rematchBanner = $('mp-rematch-banner');
   if (!online || review) {
     strip.hidden = true;
     share.hidden = true;
+    if (nameBar) nameBar.hidden = true;
+    showMpNotice('');
     drawBanner.hidden = true;
     rematchBanner.hidden = true;
+    paintPlayerNames();
     return;
   }
 
@@ -1551,8 +1664,12 @@ function paintOnlineUi() {
   const label = $('mp-presence-text');
   dot.classList.remove('online', 'reconnecting');
 
+  const oppName = onlineOpponentName();
+
   if (online.fatal) {
-    label.textContent = online.fatal === 'room_full' ? 'Room full' : 'Unavailable';
+    if (online.fatal === 'replaced') label.textContent = 'Opened in another tab';
+    else if (online.fatal === 'room_full') label.textContent = 'Room full';
+    else label.textContent = 'Unavailable';
   } else if (!online.connected) {
     dot.classList.add('reconnecting');
     label.textContent = online.reconnecting ? 'Reconnecting…' : 'Connecting…';
@@ -1563,9 +1680,9 @@ function paintOnlineUi() {
     const oppHere = !!online.presence?.[opp];
     if (oppHere) {
       dot.classList.add('online');
-      label.textContent = 'Friend online';
+      label.textContent = `${oppName} online`;
     } else {
-      label.textContent = 'Friend offline';
+      label.textContent = `${oppName} offline`;
     }
   }
 
@@ -1577,9 +1694,18 @@ function paintOnlineUi() {
     $('mp-native-share').hidden = typeof navigator.share !== 'function';
   }
 
+  if (nameBar) {
+    const myServerName = online.seat ? (online.names?.[online.seat] || '') : '';
+    const showNamePrompt = !online.fatal && online.connected && !!online.askName && !myServerName;
+    nameBar.hidden = !showNamePrompt;
+  }
+
   const incomingDraw = !online.fatal && online.status === 'playing' && !online.over
     && online.drawOffer && online.drawOffer !== online.seat;
   drawBanner.hidden = !incomingDraw;
+  if (incomingDraw) {
+    $('mp-draw-text').textContent = `${oppName} offers a draw.`;
+  }
 
   const showRematch = !online.fatal && online.status === 'finished'
     && online.seatsFilled?.w && online.seatsFilled?.b;
@@ -1590,11 +1716,11 @@ function paintOnlineUi() {
     const theirs = !!online.rematch?.[opp];
     const btn = $('mp-rematch-btn');
     if (mine) {
-      $('mp-rematch-text').textContent = 'Rematch requested. Waiting for friend…';
+      $('mp-rematch-text').textContent = `Rematch requested. Waiting for ${oppName}…`;
       btn.textContent = 'Waiting…';
       btn.disabled = true;
     } else if (theirs) {
-      $('mp-rematch-text').textContent = 'Friend wants a rematch (colors swapped).';
+      $('mp-rematch-text').textContent = `${oppName} wants a rematch (colors swapped).`;
       btn.textContent = 'Accept rematch';
       btn.disabled = false;
     } else {
@@ -1603,6 +1729,8 @@ function paintOnlineUi() {
       btn.disabled = false;
     }
   }
+
+  paintPlayerNames();
 }
 
 function paintClocks() {
@@ -1676,6 +1804,7 @@ function joinOnlineRoom(code) {
     seat: null,
     status: 'waiting',
     timeControl: null,
+    names: { w: '', b: '' },
     moves: [],
     over: null,
     drawOffer: null,
@@ -1686,6 +1815,8 @@ function joinOnlineRoom(code) {
     receivedAt: performance.now(),
     connected: false,
     reconnecting: false,
+    replaced: false,
+    askName: !storedPlayerName(),
     fatal: null,
     fatalMessage: '',
     connection: null,
@@ -1715,6 +1846,7 @@ function joinOnlineRoom(code) {
       online.gameNumber = next.gameNumber || 1;
       online.status = next.status;
       online.timeControl = next.timeControl;
+      online.names = next.names || { w: '', b: '' };
       online.moves = next.moves || [];
       online.over = next.over || null;
       online.drawOffer = next.drawOffer || null;
@@ -1752,6 +1884,20 @@ function joinOnlineRoom(code) {
       online.connected = false;
       online.reconnecting = true;
       paintStatus();
+    },
+    onRejected(errCode, message) {
+      if (!online || online.code !== cleanCode) return;
+      refresh(false);
+      showMpNotice(message || 'Move could not be played.');
+    },
+    onReplaced(message) {
+      if (!online || online.code !== cleanCode) return;
+      online.connected = false;
+      online.reconnecting = false;
+      online.replaced = true;
+      online.fatal = 'replaced';
+      online.fatalMessage = message || 'Opened in another tab.';
+      refresh(false);
     },
     onFatal(codeName, message) {
       if (!online || online.code !== cleanCode) return;
