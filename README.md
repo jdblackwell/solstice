@@ -43,7 +43,8 @@ Press **C** (or click **Coach**) to toggle Coach mode ("Following the match"), w
 | N | New game |
 | U or Ctrl+Z | Undo |
 | F | Flip the board |
-| M | Sound |
+| M | Sound (master mute for move sounds and ambient) |
+| — | Ambient on/off and volume (soft focus bed; beside Sound) |
 | J | Journal |
 | Left and Right | Step through a reviewed game |
 | 1–4 | Spring, summer, autumn, winter |
@@ -52,6 +53,8 @@ Press **C** (or click **Coach**) to toggle Coach mode ("Following the match"), w
 | Esc | Cancel |
 
 The four paintings live in `assets/`. The pieces are drawn in the page, so they stay sharp and take on the season’s metal.
+
+With **Sound** and **Ambient** on, Solstice plays a quiet procedural background (soft noise, a low drone, and a gentle focus pulse). Choose **Isochronic** (fine on speakers) or **Binaural** (best with headphones), and **Calm** (~10 Hz) or **Alert** (~14 Hz) for the pulse rate. It ducks under move sounds, shifts slightly with the season, and pauses when the tab is hidden. There is no melody and no medical claim — only a calm bed for concentration.
 
 ## Credits & License
 

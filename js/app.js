@@ -8,6 +8,7 @@ import { createFollow } from './follow.js';
 import {
   parseJournal, remember, forget, resultTitle, resultNote,
 } from './journal.js';
+import { createAmbient } from './ambient.js';
 
 const SEASONS = {
   spring: { name: 'Spring', verse: 'Blossom on the stone, and the game begins again.' },
@@ -41,6 +42,10 @@ const state = {
   flipped: false,
   season: 'auto',
   sound: true,
+  ambient: true,
+  ambientVolume: 0.28,
+  ambientMode: 'isochronic',
+  ambientBeat: 'calm',
   level: 'c',
   over: null,
   selected: null,
@@ -185,6 +190,16 @@ function load() {
     if (data.human === 'w' || data.human === 'b') state.human = data.human;
     state.flipped = !!data.flipped;
     state.sound = data.sound !== false;
+    state.ambient = data.ambient !== false;
+    if (typeof data.ambientVolume === 'number' && Number.isFinite(data.ambientVolume)) {
+      state.ambientVolume = Math.max(0, Math.min(1, data.ambientVolume));
+    }
+    if (data.ambientMode === 'binaural' || data.ambientMode === 'isochronic') {
+      state.ambientMode = data.ambientMode;
+    }
+    if (data.ambientBeat === 'calm' || data.ambientBeat === 'alert') {
+      state.ambientBeat = data.ambientBeat;
+    }
     if (['auto', 'spring', 'summer', 'autumn', 'winter'].includes(data.season)) state.season = data.season;
     if (LEVELS.some((level) => level.id === data.level)) state.level = data.level;
     else if ((data.moves && data.moves.length) || data.human) state.level = 'x';
@@ -212,6 +227,10 @@ function save() {
     flipped: state.flipped,
     season: state.season,
     sound: state.sound,
+    ambient: state.ambient,
+    ambientVolume: state.ambientVolume,
+    ambientMode: state.ambientMode,
+    ambientBeat: state.ambientBeat,
     level: state.level,
     over: state.over,
   }));
@@ -670,6 +689,64 @@ function ctx() {
   return audioCtx;
 }
 
+const ambient = createAmbient({
+  getContext: ctx,
+  getSeason: visibleSeason,
+  enabled: true,
+  volume: 0.28,
+  mode: 'isochronic',
+  beatPreset: 'calm',
+});
+
+function ambientWanted() {
+  return state.sound && state.ambient && document.visibilityState !== 'hidden';
+}
+
+function applyAmbientPrefs() {
+  ambient.setVolume(state.ambientVolume);
+  ambient.setMode(state.ambientMode);
+  ambient.setBeatPreset(state.ambientBeat);
+}
+
+function syncAmbient() {
+  applyAmbientPrefs();
+  ambient.setEnabled(ambientWanted());
+  if (!ambientWanted()) return;
+  const context = ctx();
+  const kick = () => {
+    ambient.start();
+    ambient.setSeason();
+  };
+  if (context.state === 'suspended') {
+    Promise.resolve(context.resume()).then(kick).catch(kick);
+  } else {
+    kick();
+  }
+}
+
+function refreshAmbientUi() {
+  const on = state.ambient;
+  const active = state.sound && on;
+  $('ambient').textContent = on ? 'Ambient on' : 'Ambient off';
+  $('ambient').setAttribute('aria-pressed', on ? 'true' : 'false');
+  $('ambient').disabled = !state.sound;
+  const slider = $('ambient-volume');
+  slider.value = String(Math.round(state.ambientVolume * 100));
+  slider.disabled = !active;
+  slider.setAttribute('aria-valuenow', slider.value);
+  $('ambient-opts').hidden = !state.sound;
+  for (const button of document.querySelectorAll('[data-ambient-mode]')) {
+    const selected = button.dataset.ambientMode === state.ambientMode;
+    button.setAttribute('aria-checked', selected ? 'true' : 'false');
+    button.disabled = !active;
+  }
+  for (const button of document.querySelectorAll('[data-ambient-beat]')) {
+    const selected = button.dataset.ambientBeat === state.ambientBeat;
+    button.setAttribute('aria-checked', selected ? 'true' : 'false');
+    button.disabled = !active;
+  }
+}
+
 function noiseTap(freq, gainValue, dur) {
   if (!state.sound) return;
   const context = ctx();
@@ -707,6 +784,10 @@ function tone(freq, dur, gainValue) {
 }
 
 function playSound(notation) {
+  if (ambientWanted()) {
+    syncAmbient();
+    ambient.duck();
+  }
   if (notation.includes('#')) {
     tone(392, 0.16, 0.05);
     window.setTimeout(() => tone(523, 0.2, 0.045), 90);
@@ -750,7 +831,11 @@ function applySeason(chime) {
   }
   showArt(`assets/${id}.jpg`);
   seedParticles(id);
-  if (chime && previous && previous !== id) tone(id === 'winter' ? 392 : 494, 0.2, 0.03);
+  if (ambientWanted()) ambient.setSeason();
+  if (chime && previous && previous !== id) {
+    if (ambientWanted()) ambient.duck();
+    tone(id === 'winter' ? 392 : 494, 0.2, 0.03);
+  }
 }
 
 function chooseSeason(id) {
@@ -853,8 +938,45 @@ function bind() {
     state.sound = !state.sound;
     $('sound').textContent = state.sound ? 'Sound on' : 'Sound off';
     $('sound').setAttribute('aria-pressed', state.sound ? 'true' : 'false');
+    refreshAmbientUi();
+    syncAmbient();
     save();
-    if (state.sound) noiseTap(440, 0.1, 0.05);
+    if (state.sound) noiseTap(440, 0.18, 0.06);
+  });
+  $('ambient').addEventListener('click', () => {
+    if (!state.sound) return;
+    state.ambient = !state.ambient;
+    refreshAmbientUi();
+    syncAmbient();
+    save();
+    if (state.ambient && state.sound) noiseTap(520, 0.12, 0.05);
+  });
+  $('ambient-volume').addEventListener('input', () => {
+    state.ambientVolume = Math.max(0, Math.min(1, Number($('ambient-volume').value) / 100));
+    ambient.setVolume(state.ambientVolume);
+    refreshAmbientUi();
+  });
+  $('ambient-volume').addEventListener('change', () => {
+    save();
+  });
+  $('ambient-opts').addEventListener('click', (event) => {
+    const modeBtn = event.target.closest('[data-ambient-mode]');
+    if (modeBtn && state.sound && state.ambient) {
+      state.ambientMode = modeBtn.dataset.ambientMode === 'binaural' ? 'binaural' : 'isochronic';
+      ambient.setMode(state.ambientMode);
+      refreshAmbientUi();
+      syncAmbient();
+      save();
+      return;
+    }
+    const beatBtn = event.target.closest('[data-ambient-beat]');
+    if (beatBtn && state.sound && state.ambient) {
+      state.ambientBeat = beatBtn.dataset.ambientBeat === 'alert' ? 'alert' : 'calm';
+      ambient.setBeatPreset(state.ambientBeat);
+      refreshAmbientUi();
+      syncAmbient();
+      save();
+    }
   });
   $('resign').addEventListener('click', () => {
     if ($('resign').hidden) return;
@@ -1241,6 +1363,9 @@ function init() {
   }
   $('sound').textContent = state.sound ? 'Sound on' : 'Sound off';
   $('sound').setAttribute('aria-pressed', state.sound ? 'true' : 'false');
+  applyAmbientPrefs();
+  ambient.setEnabled(ambientWanted());
+  refreshAmbientUi();
   bind();
   applySeason(false);
   resizeCanvas();

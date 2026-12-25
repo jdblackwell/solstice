@@ -95,8 +95,23 @@
         <button type="button" id="undo">Undo</button>
         <button type="button" id="flip">Flip</button>
         <button type="button" id="sound" aria-pressed="true">Sound on</button>
+        <button type="button" id="ambient" aria-pressed="true" title="Soft background for concentration">Ambient on</button>
+        <label class="ambient-vol" title="Ambient volume">
+          <span class="visually-hidden">Ambient volume</span>
+          <input type="range" id="ambient-volume" min="0" max="100" value="28" step="1" aria-valuemin="0" aria-valuemax="100" aria-valuenow="28" aria-label="Ambient volume">
+        </label>
         <button type="button" id="resign" hidden>Resign</button>
         <button type="button" id="follow-toggle" aria-pressed="false" aria-keyshortcuts="C" aria-label="Coach mode" title="Toggle Coach mode (C)"><span class="coach-toggle-label">Coach</span><kbd class="keycap" aria-hidden="true">C</kbd></button>
+      </div>
+      <div class="ambient-opts" id="ambient-opts">
+        <div class="segment" role="radiogroup" aria-label="Ambient mode">
+          <button type="button" data-ambient-mode="isochronic" aria-checked="true" title="Works on speakers">Isochronic</button>
+          <button type="button" data-ambient-mode="binaural" aria-checked="false" title="Best with headphones">Binaural</button>
+        </div>
+        <div class="segment" role="radiogroup" aria-label="Focus feel">
+          <button type="button" data-ambient-beat="calm" aria-checked="true" title="Calm focus, about 10 Hz">Calm</button>
+          <button type="button" data-ambient-beat="alert" aria-checked="false" title="Alert focus, about 14 Hz">Alert</button>
+        </div>
       </div>
       <div class="replay" id="replay" hidden>
         <div class="replay-controls" role="group" aria-label="Replay">
@@ -167,7 +182,8 @@
     <div><dt>N</dt><dd>New game</dd></div>
     <div><dt>U or Ctrl+Z</dt><dd>Undo</dd></div>
     <div><dt>F</dt><dd>Flip the board</dd></div>
-    <div><dt>M</dt><dd>Sound</dd></div>
+    <div><dt>M</dt><dd>Sound (move clicks and ambient)</dd></div>
+    <div><dt>Ambient</dt><dd>Quiet focus bed, volume, Isochronic/Binaural, Calm/Alert</dd></div>
     <div><dt>J</dt><dd>Journal</dd></div>
     <div><dt>Left and Right</dt><dd>Step through a reviewed game</dd></div>
     <div><dt>1–4</dt><dd>Spring, summer, autumn, winter</dd></div>
