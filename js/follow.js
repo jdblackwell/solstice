@@ -111,9 +111,17 @@ export function createFollow(host) {
     statusEl);
   host.mountEl.append(panel);
 
+  function isBlocked() { return !!(host.blocked && host.blocked()); }
+
   const toggleBtn = host.toggleBtn;
-  toggleBtn.addEventListener('click', () => setMode(settings.mode === 'off' ? 'calm' : 'off'));
+  toggleBtn.addEventListener('click', () => {
+    if (isBlocked()) return;
+    setMode(settings.mode === 'off' ? 'calm' : 'off');
+  });
   window.addEventListener('keydown', (event) => {
+    if (isBlocked()) return;
+    const t = event.target;
+    if (t && (t.isContentEditable || /^(INPUT|TEXTAREA|SELECT)$/.test(t.tagName))) return;
     if (event.ctrlKey || event.metaKey || event.altKey || document.querySelector('dialog[open]')) return;
     if (event.key === 'c' || event.key === 'C') { setMode(settings.mode === 'off' ? 'calm' : 'off'); event.preventDefault(); }
     else if ((event.key === 'h' || event.key === 'H') && settings.mode === 'guide') { nextHint(); event.preventDefault(); }
@@ -124,6 +132,7 @@ export function createFollow(host) {
   function save() { localStorage.setItem(KEY, JSON.stringify(settings)); }
 
   function setMode(mode) {
+    if (isBlocked()) return;
     settings.mode = mode;
     save();
     hintLevel = 0;
@@ -133,7 +142,7 @@ export function createFollow(host) {
   }
 
   function startEngine() {
-    if (engine || engineFailed) return;
+    if (isBlocked() || engine || engineFailed) return;
     try {
       engine = new Engine(workerTransport(ENGINE_URL));
       cache = new AnalysisCache(engine, { depth: 14, multipv: 3 });
@@ -162,6 +171,14 @@ export function createFollow(host) {
 
   // Call from app.js refresh() after every board change.
   function update() {
+    if (isBlocked()) {
+      run += 1;
+      hintLevel = 0;
+      ghost = null;
+      engine?.cancel();
+      paint();
+      return;
+    }
     paint();
     if (settings.mode === 'off' || engineFailed) return;
     startEngine();
@@ -237,6 +254,7 @@ export function createFollow(host) {
 
   // ---------- hints (nudge -> piece -> move) ----------
   function canHint() {
+    if (isBlocked()) return false;
     return settings.mode === 'guide' && !host.inReview() && !host.isOver() && !host.busy()
       && current?.nowLines?.length && (host.human() == null || turnOf(current.fenNow) === host.human());
   }
@@ -258,6 +276,16 @@ export function createFollow(host) {
 
   // ---------- painting ----------
   function paint() {
+    const blocked = isBlocked();
+    toggleBtn.hidden = blocked;
+    if (blocked) {
+      toggleBtn.setAttribute('aria-pressed', 'false');
+      panel.hidden = true;
+      document.body.classList.remove('following');
+      overlay.replaceChildren();
+      evalbar.hidden = true;
+      return;
+    }
     const on = settings.mode !== 'off';
     toggleBtn.setAttribute('aria-pressed', on ? 'true' : 'false');
     // Update only the label so the <kbd>C</kbd> shortcut badge on the button survives toggling.

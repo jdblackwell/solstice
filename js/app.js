@@ -1,14 +1,19 @@
 import {
-  START, parseFen, fen, legalMoves, makeMove, san, inCheck, kingSquare,
+  START, parseFen, fen, legalMoves, makeMove, san, inCheck, kingSquare, immobileReason,
   outcome, positionKey, squareName,
 } from './chess.js';
 import { chooseMove, LEVELS, levelById } from './ai.js';
+import { readHintsSetting, writeHintsSetting, illegalHintsEnabled } from './hints.js';
 import { pieceMarkup } from './pieces.js';
 import { createFollow } from './follow.js';
 import {
   parseJournal, remember, forget, resultTitle, resultNote,
 } from './journal.js';
 import { createAmbient } from './ambient.js';
+import {
+  createOnlineRoom, connectRoom, shareUrlForRoom, formatClock,
+  storedPlayerName, savePlayerName,
+} from './multiplayer.js';
 
 const SEASONS = {
   spring: { name: 'Spring', verse: 'Blossom on the stone, and the game begins again.' },
@@ -70,6 +75,12 @@ const squares = [];
 let placed = new Map();
 let bits = [];
 let audioCtx = null;
+let userGestured = false;
+let online = null;
+let hintsSetting = readHintsSetting(localStorage);
+let mpNoticeTimer = 0;
+let clockTimer = 0;
+let friendChoice = { color: 'random', clock: '5+3' };
 
 function seasonOf(date) {
   const month = date.getMonth();
@@ -160,6 +171,9 @@ function derive(moves) {
 
 function myTurn() {
   if (review || !live || thinking || pending) return false;
+  if (online) {
+    return !!(!online.fatal && !online.replaced && online.status === 'playing' && !online.over && online.seat && live.pos.turn === online.seat);
+  }
   if (state.over || live.over) return false;
   if (state.human && live.pos.turn !== state.human) return false;
   return true;
@@ -170,8 +184,9 @@ function newId() {
 }
 
 function viewMoves() {
-  if (!review) return state.moves;
-  return review.moves.slice(0, review.ply);
+  if (review) return review.moves.slice(0, review.ply);
+  if (online) return online.moves;
+  return state.moves;
 }
 
 function sideName(color) {
@@ -262,7 +277,14 @@ function layoutSquares() {
   }
 }
 
+function pieceElAt(sq) {
+  if (!live) return null;
+  const piece = live.roster.find((p) => !p.captured && p.sq === sq);
+  return piece ? pieceEls.get(piece.id) : null;
+}
+
 function syncPieces(roster, animate) {
+  for (let sq = 0; sq < 64; sq++) squares[sq].classList.remove('mine');
   for (const piece of roster) {
     const el = pieceEls.get(piece.id);
     const kind = piece.color + piece.type;
@@ -271,7 +293,9 @@ function syncPieces(roster, animate) {
       el.innerHTML = pieceMarkup(piece.color, piece.type);
     }
     const prev = placed.get(piece.id);
-    el.classList.toggle('mine', !piece.captured && myTurn() && piece.color === live.pos.turn);
+    const isMine = !piece.captured && myTurn() && piece.color === live.pos.turn;
+    el.classList.toggle('mine', isMine);
+    if (isMine && squares[piece.sq]) squares[piece.sq].classList.add('mine');
     if (piece.captured) {
       if (animate && prev && !prev.captured) el.classList.add('taking');
       el.classList.add('in-tray');
@@ -354,9 +378,19 @@ function paintMoves(sans) {
   const played = review ? review.ply : sans.length;
   empty.hidden = sans.length > 0;
   if (!sans.length) {
-    empty.textContent = state.human && live.pos.turn !== state.human
-      ? 'The first move is coming.'
-      : 'The first move is yours.';
+    if (online && !review) {
+      if (online.status === 'waiting') {
+        empty.textContent = 'Waiting for your friend to join.';
+      } else if (online.seat && live.pos.turn !== online.seat) {
+        empty.textContent = 'Waiting for White\u2019s first move.';
+      } else {
+        empty.textContent = 'The first move is yours.';
+      }
+    } else {
+      empty.textContent = state.human && live.pos.turn !== state.human
+        ? 'The first move is coming.'
+        : 'The first move is yours.';
+    }
     return;
   }
   for (let i = 0; i < sans.length; i += 2) {
@@ -398,30 +432,49 @@ function plyCell(text, index, played) {
 function statusText(over) {
   if (over?.kind === 'resign') return `${sideName(over.winner)} wins. ${sideName(over.winner === 'w' ? 'b' : 'w')} resigns.`;
   if (over?.kind === 'mate') return `${sideName(over.winner)} wins by checkmate.`;
+  if (over?.kind === 'timeout') return `${sideName(over.winner)} wins on time.`;
   if (over?.kind === 'stalemate') return 'Stalemate. The game is drawn.';
   if (over?.kind === 'fifty') return 'Drawn by the fifty-move rule.';
   if (over?.kind === 'repetition') return 'Drawn by threefold repetition.';
   if (over?.kind === 'material') return 'Drawn by insufficient material.';
+  if (over?.kind === 'agreement') return 'Draw by agreement.';
+  if (over?.kind === 'timeout_material') return 'Drawn — out of time with insufficient material.';
   return '';
 }
 
 function paintStatus() {
   const over = review
     ? (review.ply >= review.moves.length ? review.over : null)
-    : (state.over || live.over);
+    : online
+      ? online.over
+      : (state.over || live.over);
   let text = statusText(over);
-  if (!text && review && review.ply === 0) text = 'The pieces are set.';
+  if (!review && online?.fatal) {
+    text = online.fatalMessage || 'Unable to join room.';
+  } else if (!review && online && online.status === 'waiting') {
+    text = 'Waiting for your friend to join…';
+  } else if (!text && review && review.ply === 0) text = 'The pieces are set.';
   else if (!text && thinking && !review) text = `${sideName(live.pos.turn)} is thinking…`;
   else if (!text && inCheck(live.pos, live.pos.turn)) text = `${sideName(live.pos.turn)} is in check.`;
   else if (!text) text = `${sideName(live.pos.turn)} to move.`;
   $('status').textContent = text;
-  $('status').classList.toggle('check', !over && !!live && inCheck(live.pos, live.pos.turn));
+  $('status').classList.toggle('check', !over && !online?.fatal && !!live && inCheck(live.pos, live.pos.turn));
   if (review) {
     const when = writtenOn(review.at);
-    const who = review.human === 'w' || review.human === 'b'
-      ? `against ${levelById(review.level).against}`
-      : 'two players';
+    const who = review.online
+      ? `Online vs ${review.online.opponent}${review.online.clock ? ` (${review.online.clock})` : ''}`
+      : (review.human === 'w' || review.human === 'b'
+        ? `against ${levelById(review.level).against}`
+        : 'two players');
     $('sub').textContent = `Review · ${when} · ${who}`;
+  } else if (online) {
+    if (online.fatal) {
+      $('sub').textContent = 'Leave this room to return to your local board.';
+    } else {
+      const you = online.seat === 'w' ? 'You have the white pieces' : online.seat === 'b' ? 'You have the black pieces' : 'Joining table';
+      const tc = online.timeControl?.id && online.timeControl.id !== 'none' ? ` · ${online.timeControl.label}` : ' · No clock';
+      $('sub').textContent = `${you} · Online vs ${onlineOpponentName()}${tc}`;
+    }
   } else {
     const level = levelById(state.level);
     const you = state.human === 'w' ? 'You have the white pieces' : 'You have the black pieces';
@@ -429,10 +482,19 @@ function paintStatus() {
       ? 'Two players, one board.'
       : `${you}, against ${level.against}.`;
   }
-  $('undo').hidden = !!review;
+  $('undo').hidden = !!review || !!online;
   $('undo').disabled = state.moves.length === 0;
-  $('resign').hidden = !!review || !state.human || !!(state.over || live.over);
+  const onlinePlaying = !!(online && !online.fatal && online.status === 'playing' && !online.over);
+  $('offer-draw').hidden = !!review || !onlinePlaying;
+  if (onlinePlaying) {
+    const offeredByMe = online.drawOffer === online.seat;
+    $('offer-draw').disabled = offeredByMe;
+    $('offer-draw').textContent = offeredByMe ? 'Draw offered' : 'Offer draw';
+  }
+  $('resign').hidden = !!review || (online ? !onlinePlaying : (!state.human || !!(state.over || live.over)));
   board.classList.toggle('waiting', !myTurn());
+  paintOnlineUi();
+  paintClocks();
   paintReplay();
 }
 
@@ -441,7 +503,7 @@ function refresh(animate) {
     requestAnimationFrame(() => refresh(animate));
     return;
   }
-  const story = derive(review ? review.moves : state.moves);
+  const story = derive(review ? review.moves : (online ? online.moves : state.moves));
   live = review ? derive(viewMoves()) : story;
   layoutSquares();
   syncPieces(live.roster, animate);
@@ -453,11 +515,152 @@ function refresh(animate) {
   follow.update();
 }
 
+let moveNoteTimer = 0;
+let flashTimer = 0;
+
+function showMoveNote(text, bad = false) {
+  const el = $('move-note');
+  if (!el) return;
+  clearTimeout(moveNoteTimer);
+  if (!text) {
+    el.hidden = true;
+    el.textContent = '';
+    return;
+  }
+  // Re-announce even if the same note repeats.
+  el.textContent = '';
+  el.textContent = text;
+  el.classList.toggle('bad', bad);
+  el.hidden = false;
+  moveNoteTimer = window.setTimeout(() => {
+    el.hidden = true;
+    el.textContent = '';
+  }, 2200);
+}
+
+function shakePiece(sq) {
+  const el = pieceElAt(sq);
+  if (!el || reduceMotion) return;
+  el.classList.remove('shake');
+  void el.offsetWidth;
+  el.classList.add('shake');
+  const svg = el.querySelector('svg');
+  const done = () => el.classList.remove('shake');
+  if (svg) svg.addEventListener('animationend', done, { once: true });
+  window.setTimeout(done, 700);
+}
+
+function flashSquare(sq, kind) {
+  clearTimeout(flashTimer);
+  for (const cell of squares) cell.classList.remove('illegal-flash', 'stuck-flash');
+  if (sq == null || !squares[sq]) return;
+  squares[sq].classList.add(kind);
+  flashTimer = window.setTimeout(() => {
+    for (const cell of squares) cell.classList.remove('illegal-flash', 'stuck-flash');
+  }, 520);
+}
+
+// Your colour, or null when both sides are played on this board (local two-player).
+function myColor() {
+  if (online) return online.seat || null;
+  return state.human || null;
+}
+
+function gameFinished() {
+  if (online) return !!(online.over || online.fatal || online.replaced || online.status !== 'playing');
+  return !!(state.over || live.over);
+}
+
+// Hints are on in beginner games against the computer, or when the player turns the setting on.
+function hintsOn() {
+  return illegalHintsEnabled(hintsSetting, { online: !!online, human: state.human, level: state.level });
+}
+
+function paintHintsSetting() {
+  for (const box of document.querySelectorAll('[data-hints-setting]')) box.checked = hintsSetting;
+}
+
+function setHintsSetting(on) {
+  hintsSetting = !!on;
+  writeHintsSetting(localStorage, hintsSetting);
+  paintHintsSetting();
+  if (!hintsOn()) showMoveNote('');
+}
+
+// Feedback when a piece of the side to move is picked but cannot legally move.
+function cueIfStuck(sq) {
+  if (!hintsOn()) {
+    showMoveNote('');
+    return;
+  }
+  const reason = immobileReason(live.pos, sq);
+  if (!reason) {
+    showMoveNote('');
+    return;
+  }
+  const text = reason === 'pinned'
+    ? 'Pinned — it can\'t move'
+    : reason === 'check' ? 'You\'re in check' : 'That piece can\'t move';
+  shakePiece(sq);
+  flashSquare(sq, 'stuck-flash');
+  showMoveNote(text, true);
+}
+
+// A click or drop that did not make a move. Explain why instead of ignoring it.
+function explainNonMove(sq, from) {
+  if (review || !live || sq == null) return;
+  if (!hintsOn()) return;
+  if (pending || gameFinished()) return;
+  const piece = live.pos.board[sq];
+  if (!myTurn()) {
+    if (thinking) {
+      if (piece) showMoveNote('Not your turn');
+      return;
+    }
+    if (online && piece) {
+      const mine = myColor();
+      showMoveNote(mine && piece[0] !== mine ? 'That\'s your friend\'s piece' : 'Not your turn');
+    }
+    return;
+  }
+  if (from == null) {
+    if (!piece) return;
+    const mine = myColor();
+    if (piece[0] !== live.pos.turn) {
+      showMoveNote(online && mine ? 'That\'s your friend\'s piece' : 'That\'s not your piece');
+    }
+    return;
+  }
+  if (sq === from) return;
+  if (piece && piece[0] === live.pos.turn) return; // reselect, handled by the caller
+  shakePiece(from);
+  flashSquare(from, 'illegal-flash');
+  showMoveNote(immobileReason(live.pos, from) === 'check' ? 'Illegal move — you\'re in check' : 'Illegal move', true);
+}
+
 function movesBetween(from, to) {
   return live.movesNow.filter((move) => move.from === from && move.to === to);
 }
 
 function commit(move) {
+  showMoveNote('');
+  if (online) {
+    state.selected = null;
+    closePromo();
+    const sent = online.connection?.sendMove({
+      from: move.from,
+      to: move.to,
+      promo: move.promo || null,
+      ply: online.moves.length,
+    });
+    if (!sent) {
+      refresh(false);
+      showMpNotice('Could not send move right now.');
+      return;
+    }
+    paintMarks();
+    return;
+  }
   const notation = san(live.pos, move);
   state.moves.push({ from: move.from, to: move.to, promo: move.promo || null });
   state.selected = null;
@@ -481,10 +684,13 @@ function attempt(from, to) {
   return true;
 }
 
-function select(sq) {
+function select(sq, cue = true) {
   state.selected = sq;
   state.cursor = sq;
   paintMarks();
+  if (!cue) return;
+  if (myTurn()) cueIfStuck(sq);
+  else showMoveNote('');
 }
 
 function clearSelection() {
@@ -542,23 +748,25 @@ function choosePromo(type) {
 
 function onPointerDown(event) {
   if (event.button !== 0) return;
-  const pieceEl = event.target.closest('.piece');
-  if (pieceEl && !pieceEl.classList.contains('in-tray')) {
-    const sq = Number(pieceEl.dataset.sq);
-    const piece = live.pos.board[sq];
-    if (piece && myTurn() && piece[0] === live.pos.turn) {
-      select(sq);
+  const sqEl = event.target.closest('.sq');
+  const sq = sqEl ? Number(sqEl.dataset.sq) : squareAt(event);
+  if (sq == null || Number.isNaN(sq)) return;
+  const piece = live.pos.board[sq];
+  if (piece && myTurn() && piece[0] === live.pos.turn) {
+    select(sq);
+    const pieceEl = pieceElAt(sq);
+    if (pieceEl) {
       drag = { el: pieceEl, from: sq, x: event.clientX, y: event.clientY, moved: false, pointerId: event.pointerId };
-      pieceEl.setPointerCapture(event.pointerId);
-      return;
+      try { board.setPointerCapture(event.pointerId); } catch {}
     }
-    if (state.selected != null) attempt(state.selected, sq);
     return;
   }
-  const sqEl = event.target.closest('.sq');
-  if (!sqEl) return;
-  const sq = Number(sqEl.dataset.sq);
-  if (state.selected != null && attempt(state.selected, sq)) return;
+  const from = state.selected;
+  if (from != null && attempt(from, sq)) return;
+  explainNonMove(sq, from);
+  // With hints on, keep the selection after an illegal click so its legal squares stay visible.
+  // With hints off, clear it, as before the hints were added.
+  if (hintsOn() && from != null && myTurn() && sq !== from && !(piece && piece[0] === live.pos.turn)) return;
   clearSelection();
 }
 
@@ -569,6 +777,7 @@ function onPointerMove(event) {
   if (!drag.moved && dx * dx + dy * dy < 36) return;
   drag.moved = true;
   drag.el.classList.add('dragging');
+  board.classList.add('dragging');
   const rect = board.getBoundingClientRect();
   const size = rect.width / 8;
   drag.el.style.transition = 'none';
@@ -582,16 +791,29 @@ function onPointerUp(event) {
   if (!drag || event.pointerId !== drag.pointerId) return;
   const info = drag;
   drag = null;
+  try {
+    if (board.hasPointerCapture(event.pointerId)) board.releasePointerCapture(event.pointerId);
+  } catch {}
   for (const el of squares) el.classList.remove('hover');
   info.el.classList.remove('dragging');
+  board.classList.remove('dragging');
   if (!info.moved) return;
   const sq = squareAt(event);
   if (sq != null && attempt(info.from, sq)) return;
   place(info.el, info.from, true);
+  if (sq != null && sq !== info.from) {
+    const target = live.pos.board[sq];
+    if (target && target[0] === live.pos.turn && myTurn()) {
+      // Dropped onto another of your own pieces: treat it like clicking that piece.
+      select(sq);
+      return;
+    }
+    explainNonMove(sq, info.from);
+  }
 }
 
 function undo() {
-  if (review || !state.moves.length || pending) return;
+  if (review || online || !state.moves.length || pending) return;
   token += 1;
   thinking = false;
   state.over = null;
@@ -608,6 +830,7 @@ function undo() {
 }
 
 function begin(human) {
+  if (online) leaveOnline(false);
   leaveReview(false);
   token += 1;
   thinking = false;
@@ -634,7 +857,7 @@ function disarmResign() {
 
 function scheduleAi() {
   const mine = ++token;
-  if (review || state.human == null || state.over || live.over || live.pos.turn === state.human) return;
+  if (review || online || state.human == null || state.over || live.over || live.pos.turn === state.human) return;
   thinking = true;
   paintStatus();
   const snapshot = fen(live.pos);
@@ -684,8 +907,9 @@ try {
 }
 
 function ctx() {
+  if (!userGestured) return null;
   if (!audioCtx) audioCtx = new AudioContext();
-  if (audioCtx.state === 'suspended') audioCtx.resume();
+  if (audioCtx.state === 'suspended') audioCtx.resume().catch(() => {});
   return audioCtx;
 }
 
@@ -711,14 +935,15 @@ function applyAmbientPrefs() {
 function syncAmbient() {
   applyAmbientPrefs();
   ambient.setEnabled(ambientWanted());
-  if (!ambientWanted()) return;
+  if (!ambientWanted() || !userGestured) return;
   const context = ctx();
+  if (!context) return;
   const kick = () => {
     ambient.start();
     ambient.setSeason();
   };
   if (context.state === 'suspended') {
-    Promise.resolve(context.resume()).then(kick).catch(kick);
+    Promise.resolve(context.resume()).then(kick).catch(() => {});
   } else {
     kick();
   }
@@ -749,13 +974,9 @@ function setAudioShelf(open, persist = true) {
 }
 
 function loadAudioShelf() {
-  let open = false;
-  try {
-    open = localStorage.getItem(AUDIO_SHELF_KEY) === 'open';
-  } catch {
-    open = false;
-  }
-  setAudioShelf(open, false);
+  // Always start collapsed so the side panel stays focused on the game;
+  // audio preferences themselves remain saved in state.
+  setAudioShelf(false, false);
 }
 
 function refreshAmbientUi() {
@@ -783,8 +1004,9 @@ function refreshAmbientUi() {
 }
 
 function noiseTap(freq, gainValue, dur) {
-  if (!state.sound) return;
+  if (!state.sound || !userGestured) return;
   const context = ctx();
+  if (!context) return;
   const length = Math.floor(context.sampleRate * dur);
   const buffer = context.createBuffer(1, length, context.sampleRate);
   const data = buffer.getChannelData(0);
@@ -804,8 +1026,9 @@ function noiseTap(freq, gainValue, dur) {
 }
 
 function tone(freq, dur, gainValue) {
-  if (!state.sound) return;
+  if (!state.sound || !userGestured) return;
   const context = ctx();
+  if (!context) return;
   const osc = context.createOscillator();
   const gain = context.createGain();
   osc.type = 'sine';
@@ -819,6 +1042,7 @@ function tone(freq, dur, gainValue) {
 }
 
 function playSound(notation) {
+  if (!userGestured) return;
   if (ambientWanted()) {
     syncAmbient();
     ambient.duck();
@@ -939,6 +1163,18 @@ function frame(time) {
 }
 
 function bind() {
+  const unlockAudioOnGesture = () => {
+    if (userGestured) return;
+    userGestured = true;
+    window.removeEventListener('pointerdown', unlockAudioOnGesture, true);
+    window.removeEventListener('keydown', unlockAudioOnGesture, true);
+    window.removeEventListener('click', unlockAudioOnGesture, true);
+    if (ambientWanted()) syncAmbient();
+  };
+  window.addEventListener('pointerdown', unlockAudioOnGesture, { capture: true, passive: true });
+  window.addEventListener('keydown', unlockAudioOnGesture, { capture: true, passive: true });
+  window.addEventListener('click', unlockAudioOnGesture, { capture: true, passive: true });
+
   board.addEventListener('pointerdown', onPointerDown);
   board.addEventListener('pointermove', onPointerMove);
   board.addEventListener('pointerup', onPointerUp);
@@ -961,6 +1197,101 @@ function bind() {
     if (!button) return;
     const human = button.dataset.human;
     begin(human === 'w' || human === 'b' ? human : null);
+  });
+  $('play-friend').addEventListener('click', () => {
+    $('friend-error').hidden = true;
+    $('friend-error').textContent = '';
+    $('mp-name-input').value = storedPlayerName();
+    $('friend-create').disabled = false;
+    $('friend-create').textContent = 'Create room';
+    $('friend-dialog').showModal();
+  });
+  $('friend-cancel').addEventListener('click', () => $('friend-dialog').close());
+  $('mp-color-choices').addEventListener('click', (event) => {
+    const btn = event.target.closest('[data-mp-color]');
+    if (!btn) return;
+    friendChoice.color = btn.dataset.mpColor;
+    for (const el of $('mp-color-choices').querySelectorAll('[data-mp-color]')) {
+      el.setAttribute('aria-checked', String(el === btn));
+    }
+  });
+  $('mp-clock-choices').addEventListener('click', (event) => {
+    const btn = event.target.closest('[data-mp-clock]');
+    if (!btn) return;
+    friendChoice.clock = btn.dataset.mpClock;
+    for (const el of $('mp-clock-choices').querySelectorAll('[data-mp-clock]')) {
+      el.setAttribute('aria-checked', String(el === btn));
+    }
+  });
+  $('friend-create').addEventListener('click', async () => {
+    const btn = $('friend-create');
+    const errEl = $('friend-error');
+    btn.disabled = true;
+    btn.textContent = 'Creating…';
+    errEl.hidden = true;
+    try {
+      const created = await createOnlineRoom({
+        color: friendChoice.color,
+        timeControl: friendChoice.clock,
+        name: $('mp-name-input').value,
+      });
+      $('friend-dialog').close();
+      joinOnlineRoom(created.code);
+    } catch (err) {
+      errEl.textContent = err?.message || 'Could not reach the multiplayer server.';
+      errEl.hidden = false;
+    } finally {
+      btn.disabled = false;
+      btn.textContent = 'Create room';
+    }
+  });
+  $('mp-leave').addEventListener('click', () => leaveOnline(true));
+  $('mp-name-bar').addEventListener('submit', (event) => {
+    event.preventDefault();
+    if (!online) return;
+    const val = $('mp-join-name').value;
+    online.connection?.setName(val);
+    online.askName = false;
+    paintOnlineUi();
+    paintPlayerNames();
+  });
+  $('mp-join-name-skip').addEventListener('click', () => {
+    if (!online) return;
+    online.askName = false;
+    paintOnlineUi();
+  });
+  $('mp-copy-link').addEventListener('click', async () => {
+    const url = $('mp-share-url').value;
+    if (!url) return;
+    try {
+      await navigator.clipboard.writeText(url);
+    } catch {
+      $('mp-share-url').select();
+      document.execCommand('copy');
+    }
+    $('mp-copy-link').textContent = 'Copied';
+    window.setTimeout(() => { $('mp-copy-link').textContent = 'Copy'; }, 1400);
+  });
+  $('mp-native-share').addEventListener('click', async () => {
+    const url = $('mp-share-url').value;
+    if (!url || !navigator.share) return;
+    try {
+      await navigator.share({ title: 'Play chess on Solstice', text: 'Join my Solstice chess table:', url });
+    } catch {
+      // user cancelled native share
+    }
+  });
+  $('offer-draw').addEventListener('click', () => {
+    if (online) online.connection?.offerDraw();
+  });
+  $('mp-draw-accept').addEventListener('click', () => {
+    if (online) online.connection?.acceptDraw();
+  });
+  $('mp-draw-decline').addEventListener('click', () => {
+    if (online) online.connection?.declineDraw();
+  });
+  $('mp-rematch-btn').addEventListener('click', () => {
+    if (online) online.connection?.rematch();
   });
   $('undo').addEventListener('click', undo);
   $('flip').addEventListener('click', () => {
@@ -1020,6 +1351,10 @@ function bind() {
     if ($('resign').hidden) return;
     if ($('resign').dataset.armed === '1') {
       disarmResign();
+      if (online) {
+        online.connection?.resign();
+        return;
+      }
       state.over = { kind: 'resign', winner: state.human === 'w' ? 'b' : 'w' };
       token += 1;
       thinking = false;
@@ -1068,6 +1403,10 @@ function bind() {
   $('ply-play').addEventListener('click', toggleReplay);
   $('review-close').addEventListener('click', () => leaveReview());
   buildLevels();
+  paintHintsSetting();
+  for (const box of document.querySelectorAll('[data-hints-setting]')) {
+    box.addEventListener('change', () => setHintsSetting(box.checked));
+  }
   $('level-list').addEventListener('click', (event) => {
     const button = event.target.closest('[data-level]');
     if (!button) return;
@@ -1101,7 +1440,12 @@ function bind() {
   window.addEventListener('resize', resizeCanvas);
 }
 
+function isTypingTarget(t) {
+  return !!t && (t.isContentEditable || /^(INPUT|TEXTAREA|SELECT)$/.test(t.tagName));
+}
+
 function onKey(event) {
+  if (isTypingTarget(event.target)) return;
   if (event.metaKey || event.ctrlKey || event.altKey) {
     if (event.key.toLowerCase() === 'z' && !event.shiftKey) {
       event.preventDefault();
@@ -1150,8 +1494,12 @@ function onKey(event) {
     const piece = live.pos.board[sq];
     if (state.selected == null) {
       if (piece && myTurn() && piece[0] === live.pos.turn) select(sq);
+      else explainNonMove(sq, null);
     } else if (sq === state.selected) clearSelection();
-    else if (!attempt(state.selected, sq) && piece && myTurn() && piece[0] === live.pos.turn) select(sq);
+    else if (!attempt(state.selected, sq)) {
+      if (piece && myTurn() && piece[0] === live.pos.turn) select(sq);
+      else explainNonMove(sq, state.selected);
+    }
     return;
   }
   if (event.key === 'Escape') {
@@ -1236,9 +1584,11 @@ function journalMeta(entry) {
   const season = SEASONS[entry.season]?.name;
   const note = resultNote(entry.over);
   const count = entry.moves.length === 1 ? '1 move' : `${entry.moves.length} moves`;
-  const who = entry.human === 'w' || entry.human === 'b'
-    ? `Against ${levelById(entry.level).against}`
-    : 'Two players';
+  const who = entry.online
+    ? `Online vs ${entry.online.opponent}${entry.online.clock ? ` (${entry.online.clock})` : ''}`
+    : (entry.human === 'w' || entry.human === 'b'
+      ? `Against ${levelById(entry.level).against}`
+      : 'Two players');
   return [season, note, count, who].filter(Boolean).join(' · ');
 }
 
@@ -1292,6 +1642,7 @@ function openReview(game) {
     at: game.at,
     human: game.human,
     level: game.level,
+    online: game.online || null,
     over: game.over,
     moves: game.moves.map((move) => ({ from: move.from, to: move.to, promo: move.promo })),
     ply: game.moves.length,
@@ -1379,6 +1730,357 @@ function tickReplay() {
   replayTimer = window.setTimeout(tickReplay, reduceMotion ? 900 : REPLAY_MS);
 }
 
+
+function onlineOpponentName() {
+  if (!online || !online.seat) return 'Friend';
+  const opp = online.seat === 'w' ? 'b' : 'w';
+  return online.names?.[opp] || 'Friend';
+}
+
+function showMpNotice(text) {
+  const el = $('mp-notice');
+  if (!el) return;
+  clearTimeout(mpNoticeTimer);
+  if (!text) {
+    el.hidden = true;
+    el.textContent = '';
+    return;
+  }
+  el.textContent = text;
+  el.hidden = false;
+  mpNoticeTimer = window.setTimeout(() => {
+    el.hidden = true;
+    el.textContent = '';
+  }, 3800);
+}
+
+function paintPlayerNames() {
+  const topEl = $('name-top');
+  const botEl = $('name-bottom');
+  if (!topEl || !botEl) return;
+  if (!online || online.fatal || review) {
+    topEl.hidden = true;
+    botEl.hidden = true;
+    return;
+  }
+  const topColor = state.flipped ? 'w' : 'b';
+  const botColor = topColor === 'w' ? 'b' : 'w';
+  const labelFor = (color) => {
+    const raw = online.names?.[color] || '';
+    if (online.seat === color) return raw || 'You';
+    if (online.status === 'waiting' && !online.seatsFilled?.[color]) return 'Waiting…';
+    return raw || 'Friend';
+  };
+  topEl.textContent = labelFor(topColor);
+  botEl.textContent = labelFor(botColor);
+  topEl.hidden = false;
+  botEl.hidden = false;
+}
+
+function syncOnlineJournal() {
+  if (!online || !online.over || !online.moves.length) return;
+  const entryId = `mp-${online.code}-g${online.gameNumber || 1}`;
+  const current = loadJournal();
+  const next = remember(current, {
+    id: entryId,
+    at: Date.now(),
+    moves: online.moves,
+    human: online.seat,
+    level: null,
+    online: {
+      opponent: onlineOpponentName(),
+      clock: online.timeControl?.id && online.timeControl.id !== 'none' ? online.timeControl.label : null,
+    },
+    over: online.over,
+    season: visibleSeason(),
+  });
+  if (next !== current) localStorage.setItem(JOURNAL_KEY, JSON.stringify(next));
+}
+
+function paintOnlineUi() {
+  const strip = $('mp-strip');
+  const share = $('mp-share');
+  const nameBar = $('mp-name-bar');
+  const drawBanner = $('mp-draw-banner');
+  const rematchBanner = $('mp-rematch-banner');
+  if (!online || review) {
+    strip.hidden = true;
+    share.hidden = true;
+    if (nameBar) nameBar.hidden = true;
+    showMpNotice('');
+    drawBanner.hidden = true;
+    rematchBanner.hidden = true;
+    paintPlayerNames();
+    return;
+  }
+
+  strip.hidden = false;
+  $('mp-code').textContent = online.code;
+  const dot = $('mp-presence-dot');
+  const label = $('mp-presence-text');
+  dot.classList.remove('online', 'reconnecting');
+
+  const oppName = onlineOpponentName();
+
+  if (online.fatal) {
+    if (online.fatal === 'replaced') label.textContent = 'Opened in another tab';
+    else if (online.fatal === 'room_full') label.textContent = 'Room full';
+    else label.textContent = 'Unavailable';
+  } else if (!online.connected) {
+    dot.classList.add('reconnecting');
+    label.textContent = online.reconnecting ? 'Reconnecting…' : 'Connecting…';
+  } else if (online.status === 'waiting') {
+    label.textContent = 'Waiting for friend';
+  } else {
+    const opp = online.seat === 'w' ? 'b' : 'w';
+    const oppHere = !!online.presence?.[opp];
+    if (oppHere) {
+      dot.classList.add('online');
+      label.textContent = `${oppName} online`;
+    } else {
+      label.textContent = `${oppName} offline`;
+    }
+  }
+
+  const showShare = !online.fatal && online.status === 'waiting';
+  share.hidden = !showShare;
+  if (showShare) {
+    const url = shareUrlForRoom(online.code);
+    if ($('mp-share-url').value !== url) $('mp-share-url').value = url;
+    $('mp-native-share').hidden = typeof navigator.share !== 'function';
+  }
+
+  if (nameBar) {
+    const myServerName = online.seat ? (online.names?.[online.seat] || '') : '';
+    const showNamePrompt = !online.fatal && online.connected && !!online.askName && !myServerName;
+    nameBar.hidden = !showNamePrompt;
+  }
+
+  const incomingDraw = !online.fatal && online.status === 'playing' && !online.over
+    && online.drawOffer && online.drawOffer !== online.seat;
+  drawBanner.hidden = !incomingDraw;
+  if (incomingDraw) {
+    $('mp-draw-text').textContent = `${oppName} offers a draw.`;
+  }
+
+  const showRematch = !online.fatal && online.status === 'finished'
+    && online.seatsFilled?.w && online.seatsFilled?.b;
+  rematchBanner.hidden = !showRematch;
+  if (showRematch) {
+    const mine = !!online.rematch?.[online.seat];
+    const opp = online.seat === 'w' ? 'b' : 'w';
+    const theirs = !!online.rematch?.[opp];
+    const btn = $('mp-rematch-btn');
+    if (mine) {
+      $('mp-rematch-text').textContent = `Rematch requested. Waiting for ${oppName}…`;
+      btn.textContent = 'Waiting…';
+      btn.disabled = true;
+    } else if (theirs) {
+      $('mp-rematch-text').textContent = `${oppName} wants a rematch (colors swapped).`;
+      btn.textContent = 'Accept rematch';
+      btn.disabled = false;
+    } else {
+      $('mp-rematch-text').textContent = 'Play again with colors swapped?';
+      btn.textContent = 'Rematch';
+      btn.disabled = false;
+    }
+  }
+
+  paintPlayerNames();
+}
+
+function paintClocks() {
+  const topEl = $('clock-top');
+  const botEl = $('clock-bottom');
+  if (!online || online.fatal || review || !online.timeControl || !online.timeControl.initialMs) {
+    topEl.hidden = true;
+    botEl.hidden = true;
+    return;
+  }
+
+  const elapsed = online.clocks?.running ? Math.max(0, performance.now() - online.receivedAt) : 0;
+  const rem = {
+    w: online.clocks.running === 'w' ? Math.max(0, online.clocks.w - elapsed) : (online.clocks.w || 0),
+    b: online.clocks.running === 'b' ? Math.max(0, online.clocks.b - elapsed) : (online.clocks.b || 0),
+  };
+
+  const topColor = state.flipped ? 'w' : 'b';
+  const botColor = topColor === 'w' ? 'b' : 'w';
+
+  const applyClock = (el, color) => {
+    const ms = rem[color];
+    el.hidden = false;
+    el.textContent = formatClock(ms);
+    el.classList.toggle('active', online.status === 'playing' && online.clocks.running === color);
+    el.classList.toggle('low', online.status === 'playing' && ms > 0 && ms < 30_000);
+  };
+
+  applyClock(topEl, topColor);
+  applyClock(botEl, botColor);
+}
+
+function startClockLoop() {
+  clearInterval(clockTimer);
+  clockTimer = window.setInterval(() => {
+    if (!online) {
+      clearInterval(clockTimer);
+      clockTimer = 0;
+      return;
+    }
+    paintClocks();
+  }, 100);
+}
+
+function updateRoomUrl(code) {
+  try {
+    const url = new URL(location.href);
+    if (code) url.searchParams.set('room', code);
+    else url.searchParams.delete('room');
+    history.replaceState(null, '', url.toString());
+  } catch {
+    // ignore
+  }
+}
+
+function joinOnlineRoom(code) {
+  const cleanCode = String(code || '').trim().toUpperCase();
+  if (!cleanCode) return;
+  if (online) leaveOnline(false);
+  leaveReview(false);
+  token += 1;
+  thinking = false;
+  state.selected = null;
+  disarmResign();
+  closePromo();
+  updateRoomUrl(cleanCode);
+
+  online = {
+    code: cleanCode,
+    gameNumber: 1,
+    seat: null,
+    status: 'waiting',
+    timeControl: null,
+    names: { w: '', b: '' },
+    moves: [],
+    over: null,
+    drawOffer: null,
+    rematch: { w: false, b: false },
+    clocks: { w: 0, b: 0, running: null },
+    presence: { w: false, b: false },
+    seatsFilled: { w: false, b: false },
+    receivedAt: performance.now(),
+    connected: false,
+    reconnecting: false,
+    replaced: false,
+    askName: !storedPlayerName(),
+    fatal: null,
+    fatalMessage: '',
+    connection: null,
+    orientedGame: 0,
+  };
+
+  startClockLoop();
+  refresh(false);
+
+  online.connection = connectRoom(cleanCode, {
+    onOpen() {
+      if (!online || online.code !== cleanCode) return;
+      online.connected = true;
+      online.reconnecting = false;
+      paintOnlineUi();
+    },
+    onState(next) {
+      if (!online || online.code !== cleanCode) return;
+      const prevMovesLen = online.moves.length;
+      const prevOver = online.over;
+      const prevGameNum = online.gameNumber;
+
+      online.connected = true;
+      online.reconnecting = false;
+      online.fatal = null;
+      online.seat = next.seat;
+      online.gameNumber = next.gameNumber || 1;
+      online.status = next.status;
+      online.timeControl = next.timeControl;
+      online.names = next.names || { w: '', b: '' };
+      online.moves = next.moves || [];
+      online.over = next.over || null;
+      online.drawOffer = next.drawOffer || null;
+      online.rematch = next.rematch || { w: false, b: false };
+      online.clocks = next.clocks || { w: 0, b: 0, running: null };
+      online.presence = next.presence || { w: false, b: false };
+      online.seatsFilled = next.seatsFilled || { w: false, b: false };
+      online.receivedAt = performance.now();
+
+      if (online.seat && online.orientedGame !== online.gameNumber) {
+        state.flipped = online.seat === 'b';
+        online.orientedGame = online.gameNumber;
+      }
+
+      const moved = online.moves.length > prevMovesLen && online.gameNumber === prevGameNum;
+      refresh(moved);
+
+      if (moved && live && live.sans.length) {
+        playSound(live.sans[live.sans.length - 1]);
+      } else if (online.over && !prevOver) {
+        playSound('#');
+      }
+
+      if (online.over) {
+        syncOnlineJournal();
+      }
+    },
+    onPresence(presence) {
+      if (!online || online.code !== cleanCode) return;
+      online.presence = presence || { w: false, b: false };
+      paintOnlineUi();
+    },
+    onDisconnect() {
+      if (!online || online.code !== cleanCode) return;
+      online.connected = false;
+      online.reconnecting = true;
+      paintStatus();
+    },
+    onRejected(errCode, message) {
+      if (!online || online.code !== cleanCode) return;
+      refresh(false);
+      showMpNotice(message || 'Move could not be played.');
+    },
+    onReplaced(message) {
+      if (!online || online.code !== cleanCode) return;
+      online.connected = false;
+      online.reconnecting = false;
+      online.replaced = true;
+      online.fatal = 'replaced';
+      online.fatalMessage = message || 'Opened in another tab.';
+      refresh(false);
+    },
+    onFatal(codeName, message) {
+      if (!online || online.code !== cleanCode) return;
+      online.connected = false;
+      online.reconnecting = false;
+      online.fatal = codeName;
+      online.fatalMessage = message;
+      paintStatus();
+    },
+  });
+}
+
+function leaveOnline(doRefresh = true) {
+  if (!online) return;
+  online.connection?.close();
+  online = null;
+  clearInterval(clockTimer);
+  clockTimer = 0;
+  disarmResign();
+  state.selected = null;
+  updateRoomUrl(null);
+  if (doRefresh) {
+    refresh(false);
+    scheduleAi();
+  }
+}
+
 function init() {
   load();
   for (let sq = 0; sq < 64; sq++) {
@@ -1415,7 +2117,12 @@ function init() {
   refresh(false);
   if (persistNewId) save();
   syncJournal();
-  scheduleAi();
+  const roomParam = new URLSearchParams(location.search).get('room');
+  if (roomParam && /^[A-Za-z0-9]{6,12}$/.test(roomParam.trim())) {
+    joinOnlineRoom(roomParam.trim());
+  } else {
+    scheduleAi();
+  }
 }
 
 const follow = createFollow({
@@ -1424,15 +2131,16 @@ const follow = createFollow({
   mountEl: $('coach-mount'),
   toggleBtn: $('follow-toggle'),
   screenOf,
-  movesAll: () => (review ? review.moves : state.moves),
+  movesAll: () => (review ? review.moves : (online ? online.moves : state.moves)),
   viewPly: () => viewMoves().length,
-  human: () => (review ? review.human : state.human),
+  human: () => (review ? review.human : (online ? online.seat : state.human)),
   flipped: () => state.flipped,
   levelId: () => (review ? review.level : state.level) || 'c',
   season: visibleSeason,
-  isOver: () => !!(review ? review.ply >= review.moves.length : (state.over || (live && live.over))),
+  isOver: () => !!(review ? review.ply >= review.moves.length : (online ? online.over : (state.over || (live && live.over)))),
   inReview: () => !!review,
   busy: () => thinking || !!pending,
+  blocked: () => !!online,
   undo,
   dragging: () => !!drag,
 });

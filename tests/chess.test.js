@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
   START, parseFen, fen, legalMoves, makeMove, unmakeMove, san, perft,
-  outcome, positionKey, deadPosition, parseSquare, moveName, ascii,
+  outcome, positionKey, deadPosition, parseSquare, moveName, ascii, immobileReason,
 } from '../js/chess.js';
 import { chooseMove, LEVELS } from '../js/ai.js';
 
@@ -156,4 +156,22 @@ test('experience levels climb from beginner to senior master', () => {
     qply: beginner.qply,
   });
   assert.ok(legalMoves(pos).some((candidate) => candidate.from === move.from && candidate.to === move.to));
+});
+
+test('immobileReason explains why a piece cannot move', () => {
+  const sq = parseSquare;
+  // Starting position: the b1 knight can move, the a1 rook is boxed in.
+  let pos = parseFen(START);
+  assert.equal(immobileReason(pos, sq('b1')), null);
+  assert.equal(immobileReason(pos, sq('a1')), 'stuck');
+  assert.equal(immobileReason(pos, sq('a8')), null); // not the side to move
+  // Absolute pin: white knight on e2 pinned by a black bishop on b5 against the king on f1.
+  pos = parseFen('4k3/8/8/1b6/8/8/4N3/5K2 w - - 0 1');
+  assert.equal(immobileReason(pos, sq('e2')), 'pinned');
+  // In check: the a1 rook cannot answer the check from the rook on e2.
+  pos = parseFen('4k3/8/8/8/8/8/4r3/R3K3 w - - 0 1');
+  assert.equal(immobileReason(pos, sq('a1')), 'check');
+  // A pinned piece that can still move along the pin line is not immobile.
+  pos = parseFen('3rk3/8/8/8/8/8/4R3/4K3 w - - 0 1');
+  assert.equal(immobileReason(pos, sq('e2')), null);
 });
