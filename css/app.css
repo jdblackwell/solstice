@@ -690,7 +690,18 @@ h1 {
   border-color: var(--accent);
   color: var(--accent);
 }
-.replay-controls svg { width: 18px; height: 18px; }
+.replay-controls svg { width: 18px; height: 18px; display: block; }
+/* The play/pause button is the main control: a little larger and tinted with the accent. */
+.replay-controls #ply-play {
+  width: 46px;
+  height: 46px;
+  border-color: color-mix(in srgb, var(--accent) 55%, transparent);
+  background: color-mix(in srgb, var(--accent) 16%, transparent);
+  color: var(--accent);
+}
+.replay-controls #ply-play:hover:not(:disabled) { background: color-mix(in srgb, var(--accent) 26%, transparent); }
+.replay-controls #ply-play svg { width: 21px; height: 21px; }
+.replay-controls { align-items: center; }
 .replay-controls [hidden] { display: none; }
 .replay .link { margin-top: 0; }
 .moves button {

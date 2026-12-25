@@ -1338,9 +1338,12 @@ function paintReplay() {
   $('ply-forward').disabled = ply === end;
   $('ply-end').disabled = ply === end;
   $('ply-play').setAttribute('aria-pressed', playing ? 'true' : 'false');
-  $('ply-play').setAttribute('aria-label', playing ? 'Pause' : 'Replay');
-  $('ply-play').querySelector('.when-paused').hidden = playing;
-  $('ply-play').querySelector('.when-playing').hidden = !playing;
+  $('ply-play').setAttribute('aria-label', playing ? 'Pause' : 'Play');
+  $('ply-play').title = playing ? 'Pause (Space)' : 'Play (Space)';
+  // These are SVG elements, and the `hidden` property only exists on HTML
+  // elements, so toggle the attribute itself.
+  $('ply-play').querySelector('.when-paused').toggleAttribute('hidden', playing);
+  $('ply-play').querySelector('.when-playing').toggleAttribute('hidden', !playing);
 }
 
 function toggleReplay() {
