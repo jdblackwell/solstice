@@ -1154,3 +1154,46 @@ h1 {
   opacity: 0.6;
   cursor: default;
 }
+
+/* ---------- Illegal-move feedback ---------- */
+.move-note {
+  position: absolute;
+  left: 50%;
+  bottom: 4%;
+  transform: translateX(-50%);
+  z-index: 8;
+  margin: 0;
+  max-width: 88%;
+  padding: 6px 14px;
+  border-radius: 999px;
+  border: 1px solid color-mix(in srgb, var(--accent) 55%, transparent);
+  background: rgba(24, 16, 12, 0.88);
+  color: #f8f1e6;
+  font-size: clamp(0.78rem, 2.2vw, 0.95rem);
+  line-height: 1.3;
+  text-align: center;
+  white-space: nowrap;
+  pointer-events: none;
+  box-shadow: 0 4px 14px rgba(0, 0, 0, 0.35);
+}
+.move-note[hidden] { display: none; }
+.move-note.bad {
+  border-color: rgba(214, 84, 64, 0.75);
+}
+.sq.illegal-flash {
+  background-image: linear-gradient(rgba(206, 62, 44, 0.5), rgba(206, 62, 44, 0.5));
+  box-shadow: inset 0 0 0 3px rgba(206, 62, 44, 0.85);
+}
+.sq.stuck-flash {
+  box-shadow: inset 0 0 0 3px rgba(206, 62, 44, 0.7);
+}
+.piece.shake svg {
+  animation: piece-shake 0.42s ease-in-out;
+}
+@keyframes piece-shake {
+  0%, 100% { transform: translateX(0); }
+  20% { transform: translateX(-9%); }
+  40% { transform: translateX(8%); }
+  60% { transform: translateX(-5%); }
+  80% { transform: translateX(4%); }
+}

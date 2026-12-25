@@ -452,6 +452,20 @@ export function legalMoves(pos) {
   return legal;
 }
 
+// Why a piece of the side to move has no legal move, for board feedback.
+// Returns null if it has at least one legal move (or is not a piece of the side to move),
+// 'check' if the king is in check and this piece cannot help, 'pinned' if it could move
+// but every such move would leave its own king in check, otherwise 'stuck' (blocked or
+// no square it can reach).
+export function immobileReason(pos, from) {
+  const piece = pos.board[from];
+  if (!piece || piece[0] !== pos.turn) return null;
+  if (legalMoves(pos).some((m) => m.from === from)) return null;
+  if (inCheck(pos, pos.turn)) return 'check';
+  if (piece[1] !== 'k' && pseudoMoves(pos).some((m) => m.from === from)) return 'pinned';
+  return 'stuck';
+}
+
 function disambiguate(pos, move) {
   const type = pos.board[move.from][1];
   const others = legalMoves(pos).filter((m) => m.from !== move.from && m.to === move.to && pos.board[m.from][1] === type);

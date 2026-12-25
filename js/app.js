@@ -1,5 +1,5 @@
 import {
-  START, parseFen, fen, legalMoves, makeMove, san, inCheck, kingSquare,
+  START, parseFen, fen, legalMoves, makeMove, san, inCheck, kingSquare, immobileReason,
   outcome, positionKey, squareName,
 } from './chess.js';
 import { chooseMove, LEVELS, levelById } from './ai.js';
@@ -513,11 +513,114 @@ function refresh(animate) {
   follow.update();
 }
 
+let moveNoteTimer = 0;
+let flashTimer = 0;
+
+function showMoveNote(text, bad = false) {
+  const el = $('move-note');
+  if (!el) return;
+  clearTimeout(moveNoteTimer);
+  if (!text) {
+    el.hidden = true;
+    el.textContent = '';
+    return;
+  }
+  // Re-announce even if the same note repeats.
+  el.textContent = '';
+  el.textContent = text;
+  el.classList.toggle('bad', bad);
+  el.hidden = false;
+  moveNoteTimer = window.setTimeout(() => {
+    el.hidden = true;
+    el.textContent = '';
+  }, 2200);
+}
+
+function shakePiece(sq) {
+  const el = pieceElAt(sq);
+  if (!el || reduceMotion) return;
+  el.classList.remove('shake');
+  void el.offsetWidth;
+  el.classList.add('shake');
+  const svg = el.querySelector('svg');
+  const done = () => el.classList.remove('shake');
+  if (svg) svg.addEventListener('animationend', done, { once: true });
+  window.setTimeout(done, 700);
+}
+
+function flashSquare(sq, kind) {
+  clearTimeout(flashTimer);
+  for (const cell of squares) cell.classList.remove('illegal-flash', 'stuck-flash');
+  if (sq == null || !squares[sq]) return;
+  squares[sq].classList.add(kind);
+  flashTimer = window.setTimeout(() => {
+    for (const cell of squares) cell.classList.remove('illegal-flash', 'stuck-flash');
+  }, 520);
+}
+
+// Your colour, or null when both sides are played on this board (local two-player).
+function myColor() {
+  if (online) return online.seat || null;
+  return state.human || null;
+}
+
+function gameFinished() {
+  if (online) return !!(online.over || online.fatal || online.replaced || online.status !== 'playing');
+  return !!(state.over || live.over);
+}
+
+// Feedback when a piece of the side to move is picked but cannot legally move.
+function cueIfStuck(sq) {
+  const reason = immobileReason(live.pos, sq);
+  if (!reason) {
+    showMoveNote('');
+    return;
+  }
+  const text = reason === 'pinned'
+    ? 'Pinned — it can\'t move'
+    : reason === 'check' ? 'You\'re in check' : 'That piece can\'t move';
+  shakePiece(sq);
+  flashSquare(sq, 'stuck-flash');
+  showMoveNote(text, true);
+}
+
+// A click or drop that did not make a move. Explain why instead of ignoring it.
+function explainNonMove(sq, from) {
+  if (review || !live || sq == null) return;
+  if (pending || gameFinished()) return;
+  const piece = live.pos.board[sq];
+  if (!myTurn()) {
+    if (thinking) {
+      if (piece) showMoveNote('Not your turn');
+      return;
+    }
+    if (online && piece) {
+      const mine = myColor();
+      showMoveNote(mine && piece[0] !== mine ? 'That\'s your friend\'s piece' : 'Not your turn');
+    }
+    return;
+  }
+  if (from == null) {
+    if (!piece) return;
+    const mine = myColor();
+    if (piece[0] !== live.pos.turn) {
+      showMoveNote(online && mine ? 'That\'s your friend\'s piece' : 'That\'s not your piece');
+    }
+    return;
+  }
+  if (sq === from) return;
+  if (piece && piece[0] === live.pos.turn) return; // reselect, handled by the caller
+  shakePiece(from);
+  flashSquare(from, 'illegal-flash');
+  showMoveNote(immobileReason(live.pos, from) === 'check' ? 'Illegal move — you\'re in check' : 'Illegal move', true);
+}
+
 function movesBetween(from, to) {
   return live.movesNow.filter((move) => move.from === from && move.to === to);
 }
 
 function commit(move) {
+  showMoveNote('');
   if (online) {
     state.selected = null;
     closePromo();
@@ -558,10 +661,12 @@ function attempt(from, to) {
   return true;
 }
 
-function select(sq) {
+function select(sq, cue = true) {
   state.selected = sq;
   state.cursor = sq;
   paintMarks();
+  if (cue && myTurn()) cueIfStuck(sq);
+  else if (cue) showMoveNote('');
 }
 
 function clearSelection() {
@@ -632,7 +737,11 @@ function onPointerDown(event) {
     }
     return;
   }
-  if (state.selected != null && attempt(state.selected, sq)) return;
+  const from = state.selected;
+  if (from != null && attempt(from, sq)) return;
+  explainNonMove(sq, from);
+  // Keep the selection after an illegal click so its legal squares stay visible.
+  if (from != null && myTurn() && sq !== from && !(piece && piece[0] === live.pos.turn)) return;
   clearSelection();
 }
 
@@ -667,6 +776,15 @@ function onPointerUp(event) {
   const sq = squareAt(event);
   if (sq != null && attempt(info.from, sq)) return;
   place(info.el, info.from, true);
+  if (sq != null && sq !== info.from) {
+    const target = live.pos.board[sq];
+    if (target && target[0] === live.pos.turn && myTurn()) {
+      // Dropped onto another of your own pieces: treat it like clicking that piece.
+      select(sq);
+      return;
+    }
+    explainNonMove(sq, info.from);
+  }
 }
 
 function undo() {
@@ -1347,8 +1465,12 @@ function onKey(event) {
     const piece = live.pos.board[sq];
     if (state.selected == null) {
       if (piece && myTurn() && piece[0] === live.pos.turn) select(sq);
+      else explainNonMove(sq, null);
     } else if (sq === state.selected) clearSelection();
-    else if (!attempt(state.selected, sq) && piece && myTurn() && piece[0] === live.pos.turn) select(sq);
+    else if (!attempt(state.selected, sq)) {
+      if (piece && myTurn() && piece[0] === live.pos.turn) select(sq);
+      else explainNonMove(sq, state.selected);
+    }
     return;
   }
   if (event.key === 'Escape') {

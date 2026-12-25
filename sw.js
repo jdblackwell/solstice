@@ -1,7 +1,7 @@
 /* Solstice Chess service worker: offline app shell + Stockfish.
  * Bump CACHE_VERSION whenever a precached file changes so old caches are cleared on activate.
  */
-const CACHE_VERSION = 'v12';
+const CACHE_VERSION = 'v13';
 const CACHE_PREFIX = 'solstice-';
 const CACHE = CACHE_PREFIX + CACHE_VERSION;
 
