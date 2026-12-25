@@ -9,6 +9,9 @@ import {
   parseJournal, remember, forget, resultTitle, resultNote,
 } from './journal.js';
 import { createAmbient } from './ambient.js';
+import {
+  createOnlineRoom, connectRoom, shareUrlForRoom, formatClock,
+} from './multiplayer.js';
 
 const SEASONS = {
   spring: { name: 'Spring', verse: 'Blossom on the stone, and the game begins again.' },
@@ -70,6 +73,9 @@ const squares = [];
 let placed = new Map();
 let bits = [];
 let audioCtx = null;
+let online = null;
+let clockTimer = 0;
+let friendChoice = { color: 'random', clock: '5+3' };
 
 function seasonOf(date) {
   const month = date.getMonth();
@@ -160,6 +166,9 @@ function derive(moves) {
 
 function myTurn() {
   if (review || !live || thinking || pending) return false;
+  if (online) {
+    return !!(online.connected && online.status === 'playing' && !online.over && online.seat && live.pos.turn === online.seat);
+  }
   if (state.over || live.over) return false;
   if (state.human && live.pos.turn !== state.human) return false;
   return true;
@@ -170,8 +179,9 @@ function newId() {
 }
 
 function viewMoves() {
-  if (!review) return state.moves;
-  return review.moves.slice(0, review.ply);
+  if (review) return review.moves.slice(0, review.ply);
+  if (online) return online.moves;
+  return state.moves;
 }
 
 function sideName(color) {
@@ -398,30 +408,49 @@ function plyCell(text, index, played) {
 function statusText(over) {
   if (over?.kind === 'resign') return `${sideName(over.winner)} wins. ${sideName(over.winner === 'w' ? 'b' : 'w')} resigns.`;
   if (over?.kind === 'mate') return `${sideName(over.winner)} wins by checkmate.`;
+  if (over?.kind === 'timeout') return `${sideName(over.winner)} wins on time.`;
   if (over?.kind === 'stalemate') return 'Stalemate. The game is drawn.';
   if (over?.kind === 'fifty') return 'Drawn by the fifty-move rule.';
   if (over?.kind === 'repetition') return 'Drawn by threefold repetition.';
   if (over?.kind === 'material') return 'Drawn by insufficient material.';
+  if (over?.kind === 'agreement') return 'Draw by agreement.';
+  if (over?.kind === 'timeout_material') return 'Drawn — out of time with insufficient material.';
   return '';
 }
 
 function paintStatus() {
   const over = review
     ? (review.ply >= review.moves.length ? review.over : null)
-    : (state.over || live.over);
+    : online
+      ? online.over
+      : (state.over || live.over);
   let text = statusText(over);
-  if (!text && review && review.ply === 0) text = 'The pieces are set.';
+  if (!review && online?.fatal) {
+    text = online.fatalMessage || 'Unable to join room.';
+  } else if (!review && online && online.status === 'waiting') {
+    text = 'Waiting for your friend to join…';
+  } else if (!text && review && review.ply === 0) text = 'The pieces are set.';
   else if (!text && thinking && !review) text = `${sideName(live.pos.turn)} is thinking…`;
   else if (!text && inCheck(live.pos, live.pos.turn)) text = `${sideName(live.pos.turn)} is in check.`;
   else if (!text) text = `${sideName(live.pos.turn)} to move.`;
   $('status').textContent = text;
-  $('status').classList.toggle('check', !over && !!live && inCheck(live.pos, live.pos.turn));
+  $('status').classList.toggle('check', !over && !online?.fatal && !!live && inCheck(live.pos, live.pos.turn));
   if (review) {
     const when = writtenOn(review.at);
-    const who = review.human === 'w' || review.human === 'b'
-      ? `against ${levelById(review.level).against}`
-      : 'two players';
+    const who = review.online
+      ? `Online vs ${review.online.opponent}${review.online.clock ? ` (${review.online.clock})` : ''}`
+      : (review.human === 'w' || review.human === 'b'
+        ? `against ${levelById(review.level).against}`
+        : 'two players');
     $('sub').textContent = `Review · ${when} · ${who}`;
+  } else if (online) {
+    if (online.fatal) {
+      $('sub').textContent = 'Leave this room to return to your local board.';
+    } else {
+      const you = online.seat === 'w' ? 'You have the white pieces' : online.seat === 'b' ? 'You have the black pieces' : 'Joining table';
+      const tc = online.timeControl?.id && online.timeControl.id !== 'none' ? ` · ${online.timeControl.label}` : ' · No clock';
+      $('sub').textContent = `${you} · Online vs Friend${tc}`;
+    }
   } else {
     const level = levelById(state.level);
     const you = state.human === 'w' ? 'You have the white pieces' : 'You have the black pieces';
@@ -429,10 +458,19 @@ function paintStatus() {
       ? 'Two players, one board.'
       : `${you}, against ${level.against}.`;
   }
-  $('undo').hidden = !!review;
+  $('undo').hidden = !!review || !!online;
   $('undo').disabled = state.moves.length === 0;
-  $('resign').hidden = !!review || !state.human || !!(state.over || live.over);
+  const onlinePlaying = !!(online && !online.fatal && online.status === 'playing' && !online.over);
+  $('offer-draw').hidden = !!review || !onlinePlaying;
+  if (onlinePlaying) {
+    const offeredByMe = online.drawOffer === online.seat;
+    $('offer-draw').disabled = offeredByMe;
+    $('offer-draw').textContent = offeredByMe ? 'Draw offered' : 'Offer draw';
+  }
+  $('resign').hidden = !!review || (online ? !onlinePlaying : (!state.human || !!(state.over || live.over)));
   board.classList.toggle('waiting', !myTurn());
+  paintOnlineUi();
+  paintClocks();
   paintReplay();
 }
 
@@ -441,7 +479,7 @@ function refresh(animate) {
     requestAnimationFrame(() => refresh(animate));
     return;
   }
-  const story = derive(review ? review.moves : state.moves);
+  const story = derive(review ? review.moves : (online ? online.moves : state.moves));
   live = review ? derive(viewMoves()) : story;
   layoutSquares();
   syncPieces(live.roster, animate);
@@ -458,6 +496,13 @@ function movesBetween(from, to) {
 }
 
 function commit(move) {
+  if (online) {
+    state.selected = null;
+    closePromo();
+    online.connection?.sendMove({ from: move.from, to: move.to, promo: move.promo || null });
+    paintMarks();
+    return;
+  }
   const notation = san(live.pos, move);
   state.moves.push({ from: move.from, to: move.to, promo: move.promo || null });
   state.selected = null;
@@ -591,7 +636,7 @@ function onPointerUp(event) {
 }
 
 function undo() {
-  if (review || !state.moves.length || pending) return;
+  if (review || online || !state.moves.length || pending) return;
   token += 1;
   thinking = false;
   state.over = null;
@@ -608,6 +653,7 @@ function undo() {
 }
 
 function begin(human) {
+  if (online) leaveOnline(false);
   leaveReview(false);
   token += 1;
   thinking = false;
@@ -634,7 +680,7 @@ function disarmResign() {
 
 function scheduleAi() {
   const mine = ++token;
-  if (review || state.human == null || state.over || live.over || live.pos.turn === state.human) return;
+  if (review || online || state.human == null || state.over || live.over || live.pos.turn === state.human) return;
   thinking = true;
   paintStatus();
   const snapshot = fen(live.pos);
@@ -962,6 +1008,85 @@ function bind() {
     const human = button.dataset.human;
     begin(human === 'w' || human === 'b' ? human : null);
   });
+  $('play-friend').addEventListener('click', () => {
+    $('friend-error').hidden = true;
+    $('friend-error').textContent = '';
+    $('friend-create').disabled = false;
+    $('friend-create').textContent = 'Create room';
+    $('friend-dialog').showModal();
+  });
+  $('friend-cancel').addEventListener('click', () => $('friend-dialog').close());
+  $('mp-color-choices').addEventListener('click', (event) => {
+    const btn = event.target.closest('[data-mp-color]');
+    if (!btn) return;
+    friendChoice.color = btn.dataset.mpColor;
+    for (const el of $('mp-color-choices').querySelectorAll('[data-mp-color]')) {
+      el.setAttribute('aria-checked', String(el === btn));
+    }
+  });
+  $('mp-clock-choices').addEventListener('click', (event) => {
+    const btn = event.target.closest('[data-mp-clock]');
+    if (!btn) return;
+    friendChoice.clock = btn.dataset.mpClock;
+    for (const el of $('mp-clock-choices').querySelectorAll('[data-mp-clock]')) {
+      el.setAttribute('aria-checked', String(el === btn));
+    }
+  });
+  $('friend-create').addEventListener('click', async () => {
+    const btn = $('friend-create');
+    const errEl = $('friend-error');
+    btn.disabled = true;
+    btn.textContent = 'Creating…';
+    errEl.hidden = true;
+    try {
+      const created = await createOnlineRoom({
+        color: friendChoice.color,
+        timeControl: friendChoice.clock,
+      });
+      $('friend-dialog').close();
+      joinOnlineRoom(created.code);
+    } catch (err) {
+      errEl.textContent = err?.message || 'Could not reach the multiplayer server.';
+      errEl.hidden = false;
+    } finally {
+      btn.disabled = false;
+      btn.textContent = 'Create room';
+    }
+  });
+  $('mp-leave').addEventListener('click', () => leaveOnline(true));
+  $('mp-copy-link').addEventListener('click', async () => {
+    const url = $('mp-share-url').value;
+    if (!url) return;
+    try {
+      await navigator.clipboard.writeText(url);
+    } catch {
+      $('mp-share-url').select();
+      document.execCommand('copy');
+    }
+    $('mp-copy-link').textContent = 'Copied';
+    window.setTimeout(() => { $('mp-copy-link').textContent = 'Copy'; }, 1400);
+  });
+  $('mp-native-share').addEventListener('click', async () => {
+    const url = $('mp-share-url').value;
+    if (!url || !navigator.share) return;
+    try {
+      await navigator.share({ title: 'Play chess on Solstice', text: 'Join my Solstice chess table:', url });
+    } catch {
+      // user cancelled native share
+    }
+  });
+  $('offer-draw').addEventListener('click', () => {
+    if (online) online.connection?.offerDraw();
+  });
+  $('mp-draw-accept').addEventListener('click', () => {
+    if (online) online.connection?.acceptDraw();
+  });
+  $('mp-draw-decline').addEventListener('click', () => {
+    if (online) online.connection?.declineDraw();
+  });
+  $('mp-rematch-btn').addEventListener('click', () => {
+    if (online) online.connection?.rematch();
+  });
   $('undo').addEventListener('click', undo);
   $('flip').addEventListener('click', () => {
     state.flipped = !state.flipped;
@@ -1020,6 +1145,10 @@ function bind() {
     if ($('resign').hidden) return;
     if ($('resign').dataset.armed === '1') {
       disarmResign();
+      if (online) {
+        online.connection?.resign();
+        return;
+      }
       state.over = { kind: 'resign', winner: state.human === 'w' ? 'b' : 'w' };
       token += 1;
       thinking = false;
@@ -1236,9 +1365,11 @@ function journalMeta(entry) {
   const season = SEASONS[entry.season]?.name;
   const note = resultNote(entry.over);
   const count = entry.moves.length === 1 ? '1 move' : `${entry.moves.length} moves`;
-  const who = entry.human === 'w' || entry.human === 'b'
-    ? `Against ${levelById(entry.level).against}`
-    : 'Two players';
+  const who = entry.online
+    ? `Online vs ${entry.online.opponent}${entry.online.clock ? ` (${entry.online.clock})` : ''}`
+    : (entry.human === 'w' || entry.human === 'b'
+      ? `Against ${levelById(entry.level).against}`
+      : 'Two players');
   return [season, note, count, who].filter(Boolean).join(' · ');
 }
 
@@ -1292,6 +1423,7 @@ function openReview(game) {
     at: game.at,
     human: game.human,
     level: game.level,
+    online: game.online || null,
     over: game.over,
     moves: game.moves.map((move) => ({ from: move.from, to: move.to, promo: move.promo })),
     ply: game.moves.length,
@@ -1379,6 +1511,274 @@ function tickReplay() {
   replayTimer = window.setTimeout(tickReplay, reduceMotion ? 900 : REPLAY_MS);
 }
 
+
+function syncOnlineJournal() {
+  if (!online || !online.over || !online.moves.length) return;
+  const entryId = `mp-${online.code}-g${online.gameNumber || 1}`;
+  const current = loadJournal();
+  const next = remember(current, {
+    id: entryId,
+    at: Date.now(),
+    moves: online.moves,
+    human: online.seat,
+    level: null,
+    online: {
+      opponent: 'Friend',
+      clock: online.timeControl?.id && online.timeControl.id !== 'none' ? online.timeControl.label : null,
+    },
+    over: online.over,
+    season: visibleSeason(),
+  });
+  if (next !== current) localStorage.setItem(JOURNAL_KEY, JSON.stringify(next));
+}
+
+function paintOnlineUi() {
+  const strip = $('mp-strip');
+  const share = $('mp-share');
+  const drawBanner = $('mp-draw-banner');
+  const rematchBanner = $('mp-rematch-banner');
+  if (!online || review) {
+    strip.hidden = true;
+    share.hidden = true;
+    drawBanner.hidden = true;
+    rematchBanner.hidden = true;
+    return;
+  }
+
+  strip.hidden = false;
+  $('mp-code').textContent = online.code;
+  const dot = $('mp-presence-dot');
+  const label = $('mp-presence-text');
+  dot.classList.remove('online', 'reconnecting');
+
+  if (online.fatal) {
+    label.textContent = online.fatal === 'room_full' ? 'Room full' : 'Unavailable';
+  } else if (!online.connected) {
+    dot.classList.add('reconnecting');
+    label.textContent = online.reconnecting ? 'Reconnecting…' : 'Connecting…';
+  } else if (online.status === 'waiting') {
+    label.textContent = 'Waiting for friend';
+  } else {
+    const opp = online.seat === 'w' ? 'b' : 'w';
+    const oppHere = !!online.presence?.[opp];
+    if (oppHere) {
+      dot.classList.add('online');
+      label.textContent = 'Friend online';
+    } else {
+      label.textContent = 'Friend offline';
+    }
+  }
+
+  const showShare = !online.fatal && online.status === 'waiting';
+  share.hidden = !showShare;
+  if (showShare) {
+    const url = shareUrlForRoom(online.code);
+    if ($('mp-share-url').value !== url) $('mp-share-url').value = url;
+    $('mp-native-share').hidden = typeof navigator.share !== 'function';
+  }
+
+  const incomingDraw = !online.fatal && online.status === 'playing' && !online.over
+    && online.drawOffer && online.drawOffer !== online.seat;
+  drawBanner.hidden = !incomingDraw;
+
+  const showRematch = !online.fatal && online.status === 'finished'
+    && online.seatsFilled?.w && online.seatsFilled?.b;
+  rematchBanner.hidden = !showRematch;
+  if (showRematch) {
+    const mine = !!online.rematch?.[online.seat];
+    const opp = online.seat === 'w' ? 'b' : 'w';
+    const theirs = !!online.rematch?.[opp];
+    const btn = $('mp-rematch-btn');
+    if (mine) {
+      $('mp-rematch-text').textContent = 'Rematch requested. Waiting for friend…';
+      btn.textContent = 'Waiting…';
+      btn.disabled = true;
+    } else if (theirs) {
+      $('mp-rematch-text').textContent = 'Friend wants a rematch (colors swapped).';
+      btn.textContent = 'Accept rematch';
+      btn.disabled = false;
+    } else {
+      $('mp-rematch-text').textContent = 'Play again with colors swapped?';
+      btn.textContent = 'Rematch';
+      btn.disabled = false;
+    }
+  }
+}
+
+function paintClocks() {
+  const topEl = $('clock-top');
+  const botEl = $('clock-bottom');
+  if (!online || online.fatal || review || !online.timeControl || !online.timeControl.initialMs) {
+    topEl.hidden = true;
+    botEl.hidden = true;
+    return;
+  }
+
+  const elapsed = online.clocks?.running ? Math.max(0, performance.now() - online.receivedAt) : 0;
+  const rem = {
+    w: online.clocks.running === 'w' ? Math.max(0, online.clocks.w - elapsed) : (online.clocks.w || 0),
+    b: online.clocks.running === 'b' ? Math.max(0, online.clocks.b - elapsed) : (online.clocks.b || 0),
+  };
+
+  const topColor = state.flipped ? 'w' : 'b';
+  const botColor = topColor === 'w' ? 'b' : 'w';
+
+  const applyClock = (el, color) => {
+    const ms = rem[color];
+    el.hidden = false;
+    el.textContent = formatClock(ms);
+    el.classList.toggle('active', online.status === 'playing' && online.clocks.running === color);
+    el.classList.toggle('low', online.status === 'playing' && ms > 0 && ms < 30_000);
+  };
+
+  applyClock(topEl, topColor);
+  applyClock(botEl, botColor);
+}
+
+function startClockLoop() {
+  clearInterval(clockTimer);
+  clockTimer = window.setInterval(() => {
+    if (!online) {
+      clearInterval(clockTimer);
+      clockTimer = 0;
+      return;
+    }
+    paintClocks();
+  }, 100);
+}
+
+function updateRoomUrl(code) {
+  try {
+    const url = new URL(location.href);
+    if (code) url.searchParams.set('room', code);
+    else url.searchParams.delete('room');
+    history.replaceState(null, '', url.toString());
+  } catch {
+    // ignore
+  }
+}
+
+function joinOnlineRoom(code) {
+  const cleanCode = String(code || '').trim().toUpperCase();
+  if (!cleanCode) return;
+  if (online) leaveOnline(false);
+  leaveReview(false);
+  token += 1;
+  thinking = false;
+  state.selected = null;
+  disarmResign();
+  closePromo();
+  updateRoomUrl(cleanCode);
+
+  online = {
+    code: cleanCode,
+    gameNumber: 1,
+    seat: null,
+    status: 'waiting',
+    timeControl: null,
+    moves: [],
+    over: null,
+    drawOffer: null,
+    rematch: { w: false, b: false },
+    clocks: { w: 0, b: 0, running: null },
+    presence: { w: false, b: false },
+    seatsFilled: { w: false, b: false },
+    receivedAt: performance.now(),
+    connected: false,
+    reconnecting: false,
+    fatal: null,
+    fatalMessage: '',
+    connection: null,
+    orientedGame: 0,
+  };
+
+  startClockLoop();
+  refresh(false);
+
+  online.connection = connectRoom(cleanCode, {
+    onOpen() {
+      if (!online || online.code !== cleanCode) return;
+      online.connected = true;
+      online.reconnecting = false;
+      paintOnlineUi();
+    },
+    onState(next) {
+      if (!online || online.code !== cleanCode) return;
+      const prevMovesLen = online.moves.length;
+      const prevOver = online.over;
+      const prevGameNum = online.gameNumber;
+
+      online.connected = true;
+      online.reconnecting = false;
+      online.fatal = null;
+      online.seat = next.seat;
+      online.gameNumber = next.gameNumber || 1;
+      online.status = next.status;
+      online.timeControl = next.timeControl;
+      online.moves = next.moves || [];
+      online.over = next.over || null;
+      online.drawOffer = next.drawOffer || null;
+      online.rematch = next.rematch || { w: false, b: false };
+      online.clocks = next.clocks || { w: 0, b: 0, running: null };
+      online.presence = next.presence || { w: false, b: false };
+      online.seatsFilled = next.seatsFilled || { w: false, b: false };
+      online.receivedAt = performance.now();
+
+      if (online.seat && online.orientedGame !== online.gameNumber) {
+        state.flipped = online.seat === 'b';
+        online.orientedGame = online.gameNumber;
+      }
+
+      const moved = online.moves.length > prevMovesLen && online.gameNumber === prevGameNum;
+      refresh(moved);
+
+      if (moved && live && live.sans.length) {
+        playSound(live.sans[live.sans.length - 1]);
+      } else if (online.over && !prevOver) {
+        playSound('#');
+      }
+
+      if (online.over) {
+        syncOnlineJournal();
+      }
+    },
+    onPresence(presence) {
+      if (!online || online.code !== cleanCode) return;
+      online.presence = presence || { w: false, b: false };
+      paintOnlineUi();
+    },
+    onDisconnect() {
+      if (!online || online.code !== cleanCode) return;
+      online.connected = false;
+      online.reconnecting = true;
+      paintStatus();
+    },
+    onFatal(codeName, message) {
+      if (!online || online.code !== cleanCode) return;
+      online.connected = false;
+      online.reconnecting = false;
+      online.fatal = codeName;
+      online.fatalMessage = message;
+      paintStatus();
+    },
+  });
+}
+
+function leaveOnline(doRefresh = true) {
+  if (!online) return;
+  online.connection?.close();
+  online = null;
+  clearInterval(clockTimer);
+  clockTimer = 0;
+  disarmResign();
+  state.selected = null;
+  updateRoomUrl(null);
+  if (doRefresh) {
+    refresh(false);
+    scheduleAi();
+  }
+}
+
 function init() {
   load();
   for (let sq = 0; sq < 64; sq++) {
@@ -1415,7 +1815,12 @@ function init() {
   refresh(false);
   if (persistNewId) save();
   syncJournal();
-  scheduleAi();
+  const roomParam = new URLSearchParams(location.search).get('room');
+  if (roomParam && /^[A-Za-z0-9]{6,12}$/.test(roomParam.trim())) {
+    joinOnlineRoom(roomParam.trim());
+  } else {
+    scheduleAi();
+  }
 }
 
 const follow = createFollow({
@@ -1424,15 +1829,16 @@ const follow = createFollow({
   mountEl: $('coach-mount'),
   toggleBtn: $('follow-toggle'),
   screenOf,
-  movesAll: () => (review ? review.moves : state.moves),
+  movesAll: () => (review ? review.moves : (online ? online.moves : state.moves)),
   viewPly: () => viewMoves().length,
-  human: () => (review ? review.human : state.human),
+  human: () => (review ? review.human : (online ? online.seat : state.human)),
   flipped: () => state.flipped,
   levelId: () => (review ? review.level : state.level) || 'c',
   season: visibleSeason,
-  isOver: () => !!(review ? review.ply >= review.moves.length : (state.over || (live && live.over))),
+  isOver: () => !!(review ? review.ply >= review.moves.length : (online ? online.over : (state.over || (live && live.over)))),
   inReview: () => !!review,
   busy: () => thinking || !!pending,
+  blocked: () => !!online,
   undo,
   dragging: () => !!drag,
 });

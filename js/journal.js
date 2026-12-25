@@ -1,6 +1,8 @@
 export const JOURNAL_LIMIT = 40;
 
-const KINDS = new Set(['mate', 'resign', 'stalemate', 'fifty', 'repetition', 'material']);
+const KINDS = new Set([
+  'mate', 'resign', 'timeout', 'stalemate', 'fifty', 'repetition', 'material', 'agreement', 'timeout_material',
+]);
 const SEASONS = new Set(['spring', 'summer', 'autumn', 'winter']);
 
 export function emptyJournal() {
@@ -45,7 +47,7 @@ export function forget(journal, id) {
 }
 
 export function resultTitle(over) {
-  if (over?.kind === 'mate' || over?.kind === 'resign') {
+  if (over?.kind === 'mate' || over?.kind === 'resign' || over?.kind === 'timeout') {
     return `${over.winner === 'w' ? 'White' : 'Black'} wins`;
   }
   if (KINDS.has(over?.kind)) return 'Drawn';
@@ -56,10 +58,13 @@ export function resultNote(over) {
   switch (over?.kind) {
     case 'mate': return 'Checkmate';
     case 'resign': return 'Resignation';
+    case 'timeout': return 'Out of time';
     case 'stalemate': return 'Stalemate';
     case 'fifty': return 'Fifty-move rule';
     case 'repetition': return 'Threefold repetition';
     case 'material': return 'Insufficient material';
+    case 'agreement': return 'Draw by agreement';
+    case 'timeout_material': return 'Out of time · insufficient material';
     default: return '';
   }
 }
@@ -79,7 +84,17 @@ function sanitize(entry) {
   const human = entry.human === 'w' || entry.human === 'b' ? entry.human : null;
   const level = typeof entry.level === 'string' ? entry.level : null;
   const season = SEASONS.has(entry.season) ? entry.season : null;
-  return { id: entry.id, at: entry.at, moves, human, level, over, season };
+  const out = { id: entry.id, at: entry.at, moves, human, level, over, season };
+  if (entry.online && typeof entry.online === 'object') {
+    const opponent = typeof entry.online.opponent === 'string' && entry.online.opponent.trim()
+      ? entry.online.opponent.trim().slice(0, 48)
+      : 'Friend';
+    const clock = typeof entry.online.clock === 'string' && entry.online.clock.trim()
+      ? entry.online.clock.trim().slice(0, 16)
+      : null;
+    out.online = { opponent, clock };
+  }
+  return out;
 }
 
 function cleanMove(move) {
@@ -92,7 +107,7 @@ function cleanMove(move) {
 
 function cleanOver(over) {
   if (!over || !KINDS.has(over.kind)) return null;
-  if (over.kind === 'mate' || over.kind === 'resign') {
+  if (over.kind === 'mate' || over.kind === 'resign' || over.kind === 'timeout') {
     if (over.winner !== 'w' && over.winner !== 'b') return null;
     return { kind: over.kind, winner: over.winner };
   }
@@ -102,6 +117,8 @@ function cleanOver(over) {
 function sameGame(saved, next) {
   if (saved.human !== next.human || saved.level !== next.level || saved.season !== next.season) return false;
   if (saved.over.kind !== next.over.kind || saved.over.winner !== next.over.winner) return false;
+  if ((saved.online?.opponent || null) !== (next.online?.opponent || null)) return false;
+  if ((saved.online?.clock || null) !== (next.online?.clock || null)) return false;
   if (saved.moves.length !== next.moves.length) return false;
   return saved.moves.every((move, i) => {
     const other = next.moves[i];
