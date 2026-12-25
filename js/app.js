@@ -1293,7 +1293,12 @@ function bind() {
   window.addEventListener('resize', resizeCanvas);
 }
 
+function isTypingTarget(t) {
+  return !!t && (t.isContentEditable || /^(INPUT|TEXTAREA|SELECT)$/.test(t.tagName));
+}
+
 function onKey(event) {
+  if (isTypingTarget(event.target)) return;
   if (event.metaKey || event.ctrlKey || event.altKey) {
     if (event.key.toLowerCase() === 'z' && !event.shiftKey) {
       event.preventDefault();

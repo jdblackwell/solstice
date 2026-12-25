@@ -120,6 +120,8 @@ export function createFollow(host) {
   });
   window.addEventListener('keydown', (event) => {
     if (isBlocked()) return;
+    const t = event.target;
+    if (t && (t.isContentEditable || /^(INPUT|TEXTAREA|SELECT)$/.test(t.tagName))) return;
     if (event.ctrlKey || event.metaKey || event.altKey || document.querySelector('dialog[open]')) return;
     if (event.key === 'c' || event.key === 'C') { setMode(settings.mode === 'off' ? 'calm' : 'off'); event.preventDefault(); }
     else if ((event.key === 'h' || event.key === 'H') && settings.mode === 'guide') { nextHint(); event.preventDefault(); }
